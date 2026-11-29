@@ -21,7 +21,7 @@ function kinds(body) {
       mkdirSync(join(root, 'tui_gateway/contracts'), { recursive: true })
       writeFileSync(join(root, 'tui_gateway/contracts/server_requests.py'), body)
     }
-    return execFileSync('python3', ['-I', '-c', PROBE, SCRIPT, root], { encoding: 'utf8' }).trim()
+    return execFileSync('python3', ['-I', '-B', '-c', PROBE, SCRIPT, root], { encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } }).trim()
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
