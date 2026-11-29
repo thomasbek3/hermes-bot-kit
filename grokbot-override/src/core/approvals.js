@@ -38,20 +38,35 @@ export function approvalChoices(payload) {
 // (NousResearch/hermes-agent#158289, not merged yet): the job is in `description`.
 export const APPROVAL_KINDS = Object.freeze(['command', 'access', 'network', 'schedule', 'schedule_edit'])
 
-// Characters that hide or fake text in a name (zero-width, bidi controls, line breaks): shown as
-// a visible \u{…} so a path or host cannot read as something it is not.
-const HIDDEN_CHARS = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]/g
-const hiddenEscape = ch => `\\u{${ch.codePointAt(0).toString(16)}}`
+// Characters that hide or fake text (controls, format and bidi marks, line and paragraph
+// separators, default-ignorables, the blank braille cell): shown as an escape, as stock
+// Desktop does (apps/desktop/src/store/prompts.ts HIDDEN_CHARS / escapeHiddenChar).
+const HIDDEN_CHARS = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/gu
+// In a name, a space separator other than U+0020 (drawn like a space) and U+2423 (the mark
+// used for a leading or trailing space) are escaped too.
+const LOOKALIKE_SPACES = /(?! )[\p{Zs}\u2423]/gu
+
+export function escapeHiddenChar(char) {
+  const code = char.codePointAt(0) ?? 0
+  const hex = code.toString(16)
+  return code < 0x100 ? `\\x${hex.padStart(2, '0')}` : code < 0x10000 ? `\\u${hex.padStart(4, '0')}` : `\\U${hex.padStart(8, '0')}`
+}
 
 /** A folder, host or label as the card shows it; white space only = no name. */
 export function nameText(value) {
   if (typeof value !== 'string' || !value.trim()) return ''
-  return value.replace(HIDDEN_CHARS, hiddenEscape).replace(/^ +| +$/g, spaces => '\u2423'.repeat(spaces.length))
+  return value
+    .replace(HIDDEN_CHARS, escapeHiddenChar)
+    .replace(LOOKALIKE_SPACES, escapeHiddenChar)
+    .replace(/^ +| +$/g, spaces => '\u2423'.repeat(spaces.length))
 }
+
+/** One sentence from the sender (the risk line): trimmed, hidden characters made visible. */
+export const wireText = value => (typeof value === 'string' && value.trim() ? value.trim().replace(HIDDEN_CHARS, escapeHiddenChar) : '')
 
 export function approvalKindFields(payload) {
   const kind = APPROVAL_KINDS.includes(payload?.kind) ? payload.kind : 'command'
-  const risk = typeof payload?.risk === 'string' ? payload.risk.trim() : ''
+  const risk = wireText(payload?.risk)
   const fields = { approvalKind: kind, ...(risk ? { risk } : {}) }
   if (kind === 'access') {
     const path = nameText(payload.path)
@@ -137,6 +152,22 @@ export function upsertApproval(items, approval, now = Date.now()) {
 
 export function setApprovalStatus(items, requestId, patch) {
   return items.map(item => (item.kind === 'approval' && item.requestId === requestId ? { ...item, ...patch } : item))
+}
+
+/** A folder or site card still waiting. The sandbox, not the agent loop, waits on its answer,
+ *  so it can outlive the turn that raised it (stock Desktop keeps it while `approval.pending`
+ *  lists it). */
+export const isPendingSandboxApproval = item =>
+  item?.kind === 'approval' && item.status === 'pending' && (item.approvalKind === 'access' || item.approvalKind === 'network')
+
+export const hasPendingSandboxApproval = items => items.some(isPendingSandboxApproval)
+
+/** The turn ended: close its pending cards, except folder and site cards (they stay while the
+ *  gateway's `approval.pending` lists them). */
+export function endTurnApprovals(items, reason = 'turn ended') {
+  return items.map(item =>
+    item.kind === 'approval' && item.status === 'pending' && !isPendingSandboxApproval(item) ? { ...item, status: 'cancelled', reason } : item
+  )
 }
 
 /** The gateway dropped these (interrupt, reap, teardown). */

@@ -10,6 +10,8 @@ import { pathToFileURL } from 'node:url'
 
 import { approvalFromPayload, approvalTitle, choiceLabel, nameText, reconcilePending } from '../src/core/approvals.js'
 import { applyEvent, initialChatState } from '../src/core/reducer.js'
+import { createChatController } from '../src/core/session.js'
+import { BOT, gateway } from './harness.mjs'
 
 const FIX = JSON.parse(readFileSync(new URL('./fixtures/approvals.json', import.meta.url), 'utf8'))
 
@@ -45,10 +47,49 @@ test('schedule and unknown kinds', () => {
   assert.equal(approvalTitle(approvalFromPayload(FIX.approval)), 'May I run this?')
 })
 
-test('names cannot hide characters', () => {
-  assert.equal(nameText('/tmp/a‮b'), '/tmp/a\\u{202e}b')
+test('names and the risk line cannot hide characters (stock Desktop escapes)', () => {
+  assert.equal(nameText('/tmp/a‮b'), '/tmp/a\\u202eb')
   assert.equal(nameText(' x '), '␣x␣')
   assert.equal(nameText('   '), '')
+  for (const ch of [' ', 'ㅤ', '⠀', ' ', ' ', '️', '␣']) assert.ok(!nameText(`a${ch}b`).includes(ch), `escaped U+${ch.codePointAt(0).toString(16)}`)
+  assert.equal(nameText('a\u{e0041}b'), 'a\\U000e0041b', 'tag characters above U+FFFF')
+  const a = approvalFromPayload({ ...FIX.access, risk: 'ok‮evil' })
+  assert.equal(a.risk, 'ok\\u202eevil')
+})
+
+test('a folder card outlives its turn while approval.pending lists it; commands still close', async () => {
+  let pending = [FIX.access, FIX.approval]
+  const gw = gateway({ 'approval.pending': () => ({ approvals: pending }) })
+  const chat = createChatController(BOT, gw.deps)
+  await chat.open()
+  gw.emit({ type: 'message.start', session_id: 'rt-1', payload: {} })
+  await gw.runTimers()
+  gw.emit({ type: 'message.complete', session_id: 'rt-1', payload: { text: 'Waiting on you.' } })
+  const items = () => chat.get().chat.items.filter(i => i.kind === 'approval')
+  assert.equal(items().find(i => i.requestId === 'req-access-1').status, 'pending', 'folder card stays')
+  assert.equal(items().find(i => i.requestId === 'req-approval-1').status, 'cancelled', 'command card closes')
+  const before = gw.calls.filter(c => c.method === 'approval.pending').length
+  await gw.runTimers()
+  assert.ok(gw.calls.filter(c => c.method === 'approval.pending').length > before, 'still reads the queue between turns')
+  pending = []
+  await gw.runTimers()
+  assert.equal(items().find(i => i.requestId === 'req-access-1').status, 'resolved', 'settled once the queue drops it')
+  const after = gw.calls.filter(c => c.method === 'approval.pending').length
+  await gw.runTimers()
+  assert.equal(gw.calls.filter(c => c.method === 'approval.pending').length, after, 'polling stops when nothing waits')
+})
+
+test('a site request between turns is shown and kept up to date', async () => {
+  let pending = [FIX.network]
+  const gw = gateway({ 'approval.pending': () => ({ approvals: pending }) })
+  const chat = createChatController(BOT, gw.deps)
+  await chat.open()
+  gw.emit({ type: 'approval.request', session_id: 'rt-1', payload: FIX.network })
+  await gw.runTimers()
+  assert.equal(chat.get().chat.items.find(i => i.kind === 'approval').status, 'pending')
+  pending = []
+  await gw.runTimers()
+  assert.equal(chat.get().chat.items.find(i => i.kind === 'approval').status, 'resolved')
 })
 
 test('kind reaches the chat through the event and the pending queue', () => {

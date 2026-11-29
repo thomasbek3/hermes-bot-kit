@@ -43510,15 +43510,21 @@ function approvalChoices(payload) {
   return [...choices, "deny"];
 }
 var APPROVAL_KINDS = Object.freeze(["command", "access", "network", "schedule", "schedule_edit"]);
-var HIDDEN_CHARS = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]/g;
-var hiddenEscape = (ch) => `\\u{${ch.codePointAt(0).toString(16)}}`;
+var HIDDEN_CHARS = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+var LOOKALIKE_SPACES = /(?! )[\p{Zs}\u2423]/gu;
+function escapeHiddenChar(char) {
+  const code = char.codePointAt(0) ?? 0;
+  const hex = code.toString(16);
+  return code < 256 ? `\\x${hex.padStart(2, "0")}` : code < 65536 ? `\\u${hex.padStart(4, "0")}` : `\\U${hex.padStart(8, "0")}`;
+}
 function nameText(value) {
   if (typeof value !== "string" || !value.trim()) return "";
-  return value.replace(HIDDEN_CHARS, hiddenEscape).replace(/^ +| +$/g, (spaces2) => "␣".repeat(spaces2.length));
+  return value.replace(HIDDEN_CHARS, escapeHiddenChar).replace(LOOKALIKE_SPACES, escapeHiddenChar).replace(/^ +| +$/g, (spaces2) => "␣".repeat(spaces2.length));
 }
+var wireText = (value) => typeof value === "string" && value.trim() ? value.trim().replace(HIDDEN_CHARS, escapeHiddenChar) : "";
 function approvalKindFields(payload) {
   const kind = APPROVAL_KINDS.includes(payload?.kind) ? payload.kind : "command";
-  const risk = typeof payload?.risk === "string" ? payload.risk.trim() : "";
+  const risk = wireText(payload?.risk);
   const fields = { approvalKind: kind, ...risk ? { risk } : {} };
   if (kind === "access") {
     const path = nameText(payload.path);
@@ -43581,6 +43587,13 @@ function upsertApproval(items, approval, now = Date.now()) {
 }
 function setApprovalStatus(items, requestId, patch) {
   return items.map((item) => item.kind === "approval" && item.requestId === requestId ? { ...item, ...patch } : item);
+}
+var isPendingSandboxApproval = (item) => item?.kind === "approval" && item.status === "pending" && (item.approvalKind === "access" || item.approvalKind === "network");
+var hasPendingSandboxApproval = (items) => items.some(isPendingSandboxApproval);
+function endTurnApprovals(items, reason = "turn ended") {
+  return items.map(
+    (item) => item.kind === "approval" && item.status === "pending" && !isPendingSandboxApproval(item) ? { ...item, status: "cancelled", reason } : item
+  );
 }
 function cancelApprovals(items, requestIds, reason = "cancelled") {
   const ids = new Set(requestIds);
@@ -44519,6 +44532,7 @@ function createChatController(bot, deps, options = {}) {
     setChat((chat) => applyEvent(chat, event, now()));
     if (!wasBusy && state.chat.busy) onTurnStarted();
     if (wasBusy && !state.chat.busy) onTurnSettled();
+    else if (!state.chat.busy && type === "approval.request") startApprovalPoll();
   }
   function admitSeq(event) {
     const seq = event?.seq;
@@ -44555,8 +44569,10 @@ function createChatController(bot, deps, options = {}) {
     turnSeq += 1;
     setChat((chat) => {
       const done = finishTurn(chat);
-      return { ...done, items: cancelApprovals(done.items.map((item) => item.streaming ? { ...item, streaming: false } : item), [], reason) };
+      const items = done.items.map((item) => item.streaming ? { ...item, streaming: false } : item);
+      return { ...done, items: reason === "turn ended" ? endTurnApprovals(items, reason) : cancelApprovals(items, [], reason) };
     });
+    startApprovalPoll();
   }
   function onRuntimeLost(reason = "session ended") {
     settleTurn(reason);
@@ -45125,16 +45141,18 @@ function createChatController(bot, deps, options = {}) {
   function onTurnSettled() {
     stopApprovalPoll();
     stopWatch();
-    set((s) => ({ chat: { ...s.chat, items: cancelApprovals(s.chat.items, [], "turn ended") } }));
+    set((s) => ({ chat: { ...s.chat, items: endTurnApprovals(s.chat.items, "turn ended") } }));
+    startApprovalPoll();
     maybeFinishRetire();
   }
+  const pollWanted = () => !disposed && !!state.runtimeId && (state.chat.busy || hasPendingSandboxApproval(state.chat.items));
   function startApprovalPoll() {
-    if (pollCancel || disposed || !state.runtimeId || !state.chat.busy) return;
+    if (pollCancel || !pollWanted()) return;
     const tick = async () => {
       pollCancel = null;
-      if (disposed || !state.runtimeId || !state.chat.busy) return;
+      if (!pollWanted()) return;
       await pollApprovals();
-      if (!disposed && !pollCancel && state.runtimeId && state.chat.busy) pollCancel = setTimer2(tick, APPROVAL_POLL_MS);
+      if (!pollCancel && pollWanted()) pollCancel = setTimer2(tick, APPROVAL_POLL_MS);
     };
     pollCancel = setTimer2(tick, 0);
   }

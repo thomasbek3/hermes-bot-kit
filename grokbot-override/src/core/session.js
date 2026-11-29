@@ -107,6 +107,8 @@ import { COMPRESS_TIMEOUT_MS, HELP_TEXT, parseCommandDispatch, parseSlash, rende
 import {
   APPROVAL_RESPOND_TIMEOUT_MS,
   cancelApprovals,
+  endTurnApprovals,
+  hasPendingSandboxApproval,
   hasPendingApproval,
   reconcilePending,
   respondResolvedNothing,
@@ -401,6 +403,8 @@ export function createChatController(bot, deps, options = {}) {
     setChat(chat => applyEvent(chat, event, now()))
     if (!wasBusy && state.chat.busy) onTurnStarted()
     if (wasBusy && !state.chat.busy) onTurnSettled()
+    // A folder or site request between turns: keep reading the queue until it is settled.
+    else if (!state.chat.busy && type === 'approval.request') startApprovalPoll()
   }
 
   /** A sequenced frame is applied once (the host replays after a reconnect). */
@@ -445,8 +449,11 @@ export function createChatController(bot, deps, options = {}) {
     turnSeq += 1
     setChat(chat => {
       const done = finishTurn(chat)
-      return { ...done, items: cancelApprovals(done.items.map(item => (item.streaming ? { ...item, streaming: false } : item)), [], reason) }
+      const items = done.items.map(item => (item.streaming ? { ...item, streaming: false } : item))
+      // Only a turn ending keeps folder and site cards; a lost session ends them all.
+      return { ...done, items: reason === 'turn ended' ? endTurnApprovals(items, reason) : cancelApprovals(items, [], reason) }
     })
+    startApprovalPoll()
   }
 
   /** The runtime this chat was attached to is gone (reaped, or its socket
@@ -1146,7 +1153,8 @@ export function createChatController(bot, deps, options = {}) {
   function onTurnSettled() {
     stopApprovalPoll()
     stopWatch()
-    set(s => ({ chat: { ...s.chat, items: cancelApprovals(s.chat.items, [], 'turn ended') } }))
+    set(s => ({ chat: { ...s.chat, items: endTurnApprovals(s.chat.items, 'turn ended') } }))
+    startApprovalPoll()
     maybeFinishRetire()
   }
 
@@ -1154,13 +1162,17 @@ export function createChatController(bot, deps, options = {}) {
   // The server request reaches the app's own handler; the override learns of
   // pending entries by asking (approval.pending is a read) while a turn runs.
 
+  // While a turn runs, and between turns while a folder or site card waits (it is settled by
+  // the queue read: answered elsewhere, timed out, or the sandbox switched off).
+  const pollWanted = () => !disposed && !!state.runtimeId && (state.chat.busy || hasPendingSandboxApproval(state.chat.items))
+
   function startApprovalPoll() {
-    if (pollCancel || disposed || !state.runtimeId || !state.chat.busy) return
+    if (pollCancel || !pollWanted()) return
     const tick = async () => {
       pollCancel = null
-      if (disposed || !state.runtimeId || !state.chat.busy) return
+      if (!pollWanted()) return
       await pollApprovals()
-      if (!disposed && !pollCancel && state.runtimeId && state.chat.busy) pollCancel = setTimer(tick, APPROVAL_POLL_MS)
+      if (!pollCancel && pollWanted()) pollCancel = setTimer(tick, APPROVAL_POLL_MS)
     }
     pollCancel = setTimer(tick, 0)
   }

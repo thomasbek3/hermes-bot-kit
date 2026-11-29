@@ -270,10 +270,17 @@ def approval_kinds(root):
         text = path.read_text(encoding='utf-8')
     except OSError:
         return ()
-    m = re.search(r'^class ApprovalKind\([^)]*\):\n((?:[ \t]+.*\n|\n)+)', text, re.M)
-    if not m:
-        return ()
-    return tuple(re.findall(r'^[ \t]+\w+\s*=\s*["\']([\w-]+)["\']', m.group(1), re.M))
+    kinds, inside = [], False
+    for line in text.splitlines():
+        if not inside:
+            inside = bool(re.match(r'class ApprovalKind\b[^:]*:', line))
+            continue
+        if line.strip() and not line[:1].isspace():
+            break
+        m = re.match(r'\s+\w+\s*(?::[^=]*)?=\s*["\']([^"\']+)["\']', line)
+        if m:
+            kinds.append(m.group(1))
+    return tuple(kinds)
 
 
 def undrawn_approval_kinds(root):
