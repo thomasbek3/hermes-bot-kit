@@ -6,7 +6,7 @@
 
 import * as React from 'react'
 
-import { CHOICE_LABELS } from '../core/approvals.js'
+import { accessLevelLabel, approvalNamesNothing, approvalTitle, choiceLabel } from '../core/approvals.js'
 import { botTintVars } from '../core/colors.js'
 import { draftOwnerKey } from '../core/drafts.js'
 import { drawerKeyDown, trapFocus } from '../core/focus.js'
@@ -50,12 +50,12 @@ function Thinking({ text }: { text: string }) {
   )
 }
 
-function ApprovalCard({ item, onAnswer }: { item: any; onAnswer: (requestId: string, choice: string) => void }) {
+export function ApprovalCard({ item, onAnswer }: { item: any; onAnswer: (requestId: string, choice: string) => void }) {
   const pending = item.status === 'pending'
   const answering = item.status === 'answering'
   const stateText =
     item.status === 'answered'
-      ? `${CHOICE_LABELS[item.answer as keyof typeof CHOICE_LABELS] || item.answer}`
+      ? choiceLabel(item, item.answer)
       : item.status === 'resolved'
         ? 'Answered in another window'
         : item.status === 'expired'
@@ -66,30 +66,51 @@ function ApprovalCard({ item, onAnswer }: { item: any; onAnswer: (requestId: str
             ? 'Sending…'
             : ''
   const ok = item.status === 'answered' && item.answer !== 'deny'
+  const sandbox = item.approvalKind === 'access' || item.approvalKind === 'network'
+  const namesNothing = approvalNamesNothing(item)
   return (
-    <div className={`card${pending ? '' : ' is-resolved'}`} role="group" aria-label="Approval needed">
+    <div className={`card${pending ? '' : ' is-resolved'}`} role="group" aria-label="Approval needed" data-approval-kind={item.approvalKind || 'command'}>
       <div className="card__head">
         <div className="card__titles">
-          <div className="card__title">May I run this?</div>
-          {item.description ? <div className="card__sub">{item.description}</div> : null}
+          <div className="card__title">{approvalTitle(item)}</div>
+          {item.description && !sandbox ? <div className="card__sub">{item.description}</div> : null}
         </div>
       </div>
-      {item.command ? (
+      {item.approvalKind === 'access' && item.target ? (
+        <div className="card__body gbo-approval-target">
+          <code>{item.target.path}</code>
+          {item.target.access ? <div className="card__sub">{accessLevelLabel(item.target.access)}</div> : null}
+        </div>
+      ) : item.approvalKind === 'network' && item.target ? (
+        <div className="card__body gbo-approval-target">
+          <code>{item.target.label || item.target.host}</code>
+          {item.target.label ? <div className="card__sub">{item.target.host}</div> : null}
+        </div>
+      ) : namesNothing ? (
+        <div className="card__body gbo-approval-target">
+          <div className="card__sub">The request names no {item.approvalKind === 'access' ? 'folder' : 'site'}, so it can only be denied.</div>
+        </div>
+      ) : sandbox && item.description ? (
+        <div className="card__sub">{item.description}</div>
+      ) : null}
+      {sandbox && item.risk ? <div className="card__sub gbo-approval-risk">{item.risk}</div> : null}
+      {item.command && !sandbox ? (
         <div className="card__body">
           <code>{item.command}</code>
         </div>
       ) : null}
+      {sandbox && pending && item.choices.includes('once') ? <div className="card__sub gbo-approval-hint">Allow lasts until the sandbox is switched off.</div> : null}
       {pending ? (
         <div className="card__actions">
           {item.choices.map((choice: string) => (
             <button
               key={choice}
               type="button"
-              className={`btn btn--sm ${choice === 'once' ? 'btn--primary' : 'btn--secondary'}`}
+              className={`btn btn--sm ${choice === 'once' || (namesNothing && choice === 'deny') ? 'btn--primary' : 'btn--secondary'}`}
               disabled={!item.requestId}
               onClick={() => onAnswer(item.requestId, choice)}
             >
-              {CHOICE_LABELS[choice as keyof typeof CHOICE_LABELS] || choice}
+              {choiceLabel(item, choice)}
             </button>
           ))}
         </div>

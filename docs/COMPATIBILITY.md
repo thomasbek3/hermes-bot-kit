@@ -4,6 +4,7 @@
 
 | Hermes | Commit | Result |
 |---|---|---|
+| stable **v0.23.5** (released 2026-11-28) | `a428f5344f777ccafe389c79d5b09384abef1437` | every surface present (source check, 2026-11-29); approval kinds `command`, `access`, `network`, all drawn by the override since this change. Agent-plugin tests and live Desktop **not run** on it |
 | stable **v0.23.3** (released 2026-11-20) | `caafe5389ae585ef77387a962aee05b1bcf17029` | every surface present; no breaking change in the contracts the kit uses (only optional fields and new methods added); agent-plugin tests pass on its real code |
 | stable **v0.23.2** (2026-11-16) | `ae2a81ccc00e9b7c06301523e5bb09608397149c` | every surface present (checked 2026-11-19) |
 | stable **v0.23.0** (2026-11-05) | `2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19` | every surface present; agent-plugin tests pass on its real code (the minimum) |
@@ -13,6 +14,18 @@
 
 v0.22.0 to v0.22.6 and v0.23.1 were not checked.
 [v0.23.3 release](https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.3).
+
+## What changed in v0.23.4 / v0.23.5 for the kit
+
+- **Approval kinds** (NousResearch/hermes-agent#156726, merged 2026-11-23, first in
+  v0.23.4): `approval.request` and `approval.pending` entries can carry `kind`
+  `access` (a sandbox asks for a folder: `path`, `access` read or read_write) or
+  `network` (a site: `host`, optional `label`), plus a `risk` line
+  (`tui_gateway/contracts/server_requests.py` `ApprovalRequestParams`). An override
+  older than this change draws them as a command card without the folder or site.
+  `check-hermes-compat.py` now reads `ApprovalKind` and flags any kind the override
+  has no card for. #158289 (open, on hold) would add `schedule` and `schedule_edit`;
+  the override already draws them.
 
 ## What changed in v0.23.3 for the kit
 

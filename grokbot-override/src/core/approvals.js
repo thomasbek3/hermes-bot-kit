@@ -30,20 +30,90 @@ export function approvalChoices(payload) {
   return [...choices, 'deny']
 }
 
+// What the request asks about (Hermes v0.23.4+, tui_gateway/contracts/server_requests.py
+// ApprovalRequestParams). `kind` absent or unknown = a command, so an older or newer gateway
+// never gets a blank card. `access` = a sandbox wants a folder (`path`, `access` read or
+// read_write); `network` = a sandbox wants a site (`host`, optional display `label`). `risk` is
+// one short line under the folder or site. `schedule` / `schedule_edit` = a model-made cron job
+// (NousResearch/hermes-agent#158289, not merged yet): the job is in `description`.
+export const APPROVAL_KINDS = Object.freeze(['command', 'access', 'network', 'schedule', 'schedule_edit'])
+
+// Characters that hide or fake text in a name (zero-width, bidi controls, line breaks): shown as
+// a visible \u{…} so a path or host cannot read as something it is not.
+const HIDDEN_CHARS = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]/g
+const hiddenEscape = ch => `\\u{${ch.codePointAt(0).toString(16)}}`
+
+/** A folder, host or label as the card shows it; white space only = no name. */
+export function nameText(value) {
+  if (typeof value !== 'string' || !value.trim()) return ''
+  return value.replace(HIDDEN_CHARS, hiddenEscape).replace(/^ +| +$/g, spaces => '\u2423'.repeat(spaces.length))
+}
+
+export function approvalKindFields(payload) {
+  const kind = APPROVAL_KINDS.includes(payload?.kind) ? payload.kind : 'command'
+  const risk = typeof payload?.risk === 'string' ? payload.risk.trim() : ''
+  const fields = { approvalKind: kind, ...(risk ? { risk } : {}) }
+  if (kind === 'access') {
+    const path = nameText(payload.path)
+    const access = payload.access === 'read' || payload.access === 'read_write' ? payload.access : ''
+    return path ? { ...fields, target: { path, ...(access ? { access } : {}) } } : fields
+  }
+  if (kind === 'network') {
+    const host = nameText(payload.host)
+    const label = nameText(payload.label)
+    return host ? { ...fields, target: { host, ...(label && label !== host ? { label } : {}) } } : fields
+  }
+  return fields
+}
+
+/** A folder or site request that names no folder or site: the card offers Deny only
+ *  (stock Desktop refuses such a request; this screen cannot answer with an error). */
+export const approvalNamesNothing = approval =>
+  (approval?.approvalKind === 'access' || approval?.approvalKind === 'network') && !approval.target
+
+const isSandboxKind = kind => kind === 'access' || kind === 'network'
+
 export function approvalFromPayload(payload) {
   if (!payload || typeof payload !== 'object') return null
   const requestId = String(payload.request_id || payload.prompt_id || '').trim()
   const command = typeof payload.command === 'string' ? payload.command : ''
   const description = typeof payload.description === 'string' ? payload.description : ''
-  if (!requestId && !command && !description) return null
+  const kindFields = approvalKindFields(payload)
+  if (!requestId && !command && !description && !kindFields.target) return null
+  let choices = approvalChoices(payload)
+  // Stock Desktop's folder and site card: Allow (until the sandbox is switched off), Always
+  // allow, Deny. "This session" means nothing to a sandbox grant.
+  if (isSandboxKind(kindFields.approvalKind)) choices = choices.filter(choice => choice !== 'session')
+  if (approvalNamesNothing(kindFields)) choices = ['deny']
   return {
     requestId,
     command,
-    description: description || 'dangerous command',
-    choices: approvalChoices(payload),
-    toolName: typeof payload.tool_name === 'string' ? payload.tool_name : ''
+    description: description || (kindFields.approvalKind === 'command' ? 'dangerous command' : ''),
+    choices,
+    toolName: typeof payload.tool_name === 'string' ? payload.tool_name : '',
+    ...kindFields
   }
 }
+
+const KIND_TITLES = {
+  command: 'May I run this?',
+  access: 'Folder access needed',
+  network: 'Website access needed',
+  schedule: 'Schedule this job?',
+  schedule_edit: 'Change this job?'
+}
+
+/** The card's heading for an approval item. */
+export const approvalTitle = approval => KIND_TITLES[approval?.approvalKind] || KIND_TITLES.command
+
+/** A button or outcome label: folder and site cards say "Allow" for `once`. */
+export function choiceLabel(approval, choice) {
+  if (choice === 'once' && approval?.approvalKind && approval.approvalKind !== 'command') return 'Allow'
+  return CHOICE_LABELS[choice] || choice
+}
+
+/** "Read only" / "Read and write" for a folder card. */
+export const accessLevelLabel = access => (access === 'read_write' ? 'Read and write' : access === 'read' ? 'Read only' : '')
 
 const approvalItemId = approval => `approval:${approval.requestId || approval.command}`
 
