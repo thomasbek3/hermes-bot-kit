@@ -30,20 +30,105 @@ export function approvalChoices(payload) {
   return [...choices, 'deny']
 }
 
+// What the request asks about (Hermes v0.23.4+, tui_gateway/contracts/server_requests.py
+// ApprovalRequestParams). `kind` absent or unknown = a command, so an older or newer gateway
+// never gets a blank card. `access` = a sandbox wants a folder (`path`, `access` read or
+// read_write); `network` = a sandbox wants a site (`host`, optional display `label`). `risk` is
+// one short line under the folder or site. `schedule` / `schedule_edit` = a model-made cron job
+// (NousResearch/hermes-agent#158289, not merged yet): the job is in `description`.
+export const APPROVAL_KINDS = Object.freeze(['command', 'access', 'network', 'schedule', 'schedule_edit'])
+
+// Characters that hide or fake text (controls, format and bidi marks, line and paragraph
+// separators, default-ignorables, the blank braille cell): shown as an escape, as stock
+// Desktop does (apps/desktop/src/store/prompts.ts HIDDEN_CHARS / escapeHiddenChar).
+const HIDDEN_CHARS = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/gu
+// In a name, a space separator other than U+0020 (drawn like a space) and U+2423 (the mark
+// used for a leading or trailing space) are escaped too.
+const LOOKALIKE_SPACES = /(?! )[\p{Zs}\u2423]/gu
+
+export function escapeHiddenChar(char) {
+  const code = char.codePointAt(0) ?? 0
+  const hex = code.toString(16)
+  return code < 0x100 ? `\\x${hex.padStart(2, '0')}` : code < 0x10000 ? `\\u${hex.padStart(4, '0')}` : `\\U${hex.padStart(8, '0')}`
+}
+
+/** A folder, host or label as the card shows it; white space only = no name. */
+export function nameText(value) {
+  if (typeof value !== 'string' || !value.trim()) return ''
+  return value
+    .replace(HIDDEN_CHARS, escapeHiddenChar)
+    .replace(LOOKALIKE_SPACES, escapeHiddenChar)
+    .replace(/^ +| +$/g, spaces => '\u2423'.repeat(spaces.length))
+}
+
+/** One sentence from the sender (the risk line): trimmed, hidden characters made visible. */
+export const wireText = value => (typeof value === 'string' && value.trim() ? value.trim().replace(HIDDEN_CHARS, escapeHiddenChar) : '')
+
+export function approvalKindFields(payload) {
+  const kind = APPROVAL_KINDS.includes(payload?.kind) ? payload.kind : 'command'
+  const risk = wireText(payload?.risk)
+  const fields = { approvalKind: kind, ...(risk ? { risk } : {}) }
+  if (kind === 'access') {
+    const path = nameText(payload.path)
+    const access = payload.access === 'read' || payload.access === 'read_write' ? payload.access : ''
+    return path ? { ...fields, target: { path, ...(access ? { access } : {}) } } : fields
+  }
+  if (kind === 'network') {
+    const host = nameText(payload.host)
+    const label = nameText(payload.label)
+    return host ? { ...fields, target: { host, ...(label && label !== host ? { label } : {}) } } : fields
+  }
+  return fields
+}
+
+/** A folder or site request that names no folder or site: the card offers Deny only
+ *  (stock Desktop refuses such a request; this screen cannot answer with an error). */
+export const approvalNamesNothing = approval =>
+  (approval?.approvalKind === 'access' || approval?.approvalKind === 'network') && !approval.target
+
+const isSandboxKind = kind => kind === 'access' || kind === 'network'
+
 export function approvalFromPayload(payload) {
   if (!payload || typeof payload !== 'object') return null
   const requestId = String(payload.request_id || payload.prompt_id || '').trim()
   const command = typeof payload.command === 'string' ? payload.command : ''
   const description = typeof payload.description === 'string' ? payload.description : ''
-  if (!requestId && !command && !description) return null
+  const kindFields = approvalKindFields(payload)
+  if (!requestId && !command && !description && !kindFields.target) return null
+  let choices = approvalChoices(payload)
+  // Stock Desktop's folder and site card: Allow (until the sandbox is switched off), Always
+  // allow, Deny. "This session" means nothing to a sandbox grant.
+  if (isSandboxKind(kindFields.approvalKind)) choices = choices.filter(choice => choice !== 'session')
+  if (approvalNamesNothing(kindFields)) choices = ['deny']
   return {
     requestId,
     command,
-    description: description || 'dangerous command',
-    choices: approvalChoices(payload),
-    toolName: typeof payload.tool_name === 'string' ? payload.tool_name : ''
+    description: description || (kindFields.approvalKind === 'command' ? 'dangerous command' : ''),
+    choices,
+    toolName: typeof payload.tool_name === 'string' ? payload.tool_name : '',
+    ...kindFields
   }
 }
+
+const KIND_TITLES = {
+  command: 'May I run this?',
+  access: 'Folder access needed',
+  network: 'Website access needed',
+  schedule: 'Schedule this job?',
+  schedule_edit: 'Change this job?'
+}
+
+/** The card's heading for an approval item. */
+export const approvalTitle = approval => KIND_TITLES[approval?.approvalKind] || KIND_TITLES.command
+
+/** A button or outcome label: folder and site cards say "Allow" for `once`. */
+export function choiceLabel(approval, choice) {
+  if (choice === 'once' && approval?.approvalKind && approval.approvalKind !== 'command') return 'Allow'
+  return CHOICE_LABELS[choice] || choice
+}
+
+/** "Read only" / "Read and write" for a folder card. */
+export const accessLevelLabel = access => (access === 'read_write' ? 'Read and write' : access === 'read' ? 'Read only' : '')
 
 const approvalItemId = approval => `approval:${approval.requestId || approval.command}`
 
@@ -67,6 +152,22 @@ export function upsertApproval(items, approval, now = Date.now()) {
 
 export function setApprovalStatus(items, requestId, patch) {
   return items.map(item => (item.kind === 'approval' && item.requestId === requestId ? { ...item, ...patch } : item))
+}
+
+/** A folder or site card still waiting. The sandbox, not the agent loop, waits on its answer,
+ *  so it can outlive the turn that raised it (stock Desktop keeps it while `approval.pending`
+ *  lists it). */
+export const isPendingSandboxApproval = item =>
+  item?.kind === 'approval' && item.status === 'pending' && (item.approvalKind === 'access' || item.approvalKind === 'network')
+
+export const hasPendingSandboxApproval = items => items.some(isPendingSandboxApproval)
+
+/** The turn ended: close its pending cards, except folder and site cards (they stay while the
+ *  gateway's `approval.pending` lists them). */
+export function endTurnApprovals(items, reason = 'turn ended') {
+  return items.map(item =>
+    item.kind === 'approval' && item.status === 'pending' && !isPendingSandboxApproval(item) ? { ...item, status: 'cancelled', reason } : item
+  )
 }
 
 /** The gateway dropped these (interrupt, reap, teardown). */

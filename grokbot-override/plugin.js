@@ -43509,20 +43509,69 @@ function approvalChoices(payload) {
   }
   return [...choices, "deny"];
 }
+var APPROVAL_KINDS = Object.freeze(["command", "access", "network", "schedule", "schedule_edit"]);
+var HIDDEN_CHARS = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+var LOOKALIKE_SPACES = /(?! )[\p{Zs}\u2423]/gu;
+function escapeHiddenChar(char) {
+  const code = char.codePointAt(0) ?? 0;
+  const hex = code.toString(16);
+  return code < 256 ? `\\x${hex.padStart(2, "0")}` : code < 65536 ? `\\u${hex.padStart(4, "0")}` : `\\U${hex.padStart(8, "0")}`;
+}
+function nameText(value) {
+  if (typeof value !== "string" || !value.trim()) return "";
+  return value.replace(HIDDEN_CHARS, escapeHiddenChar).replace(LOOKALIKE_SPACES, escapeHiddenChar).replace(/^ +| +$/g, (spaces2) => "␣".repeat(spaces2.length));
+}
+var wireText = (value) => typeof value === "string" && value.trim() ? value.trim().replace(HIDDEN_CHARS, escapeHiddenChar) : "";
+function approvalKindFields(payload) {
+  const kind = APPROVAL_KINDS.includes(payload?.kind) ? payload.kind : "command";
+  const risk = wireText(payload?.risk);
+  const fields = { approvalKind: kind, ...risk ? { risk } : {} };
+  if (kind === "access") {
+    const path = nameText(payload.path);
+    const access = payload.access === "read" || payload.access === "read_write" ? payload.access : "";
+    return path ? { ...fields, target: { path, ...access ? { access } : {} } } : fields;
+  }
+  if (kind === "network") {
+    const host3 = nameText(payload.host);
+    const label = nameText(payload.label);
+    return host3 ? { ...fields, target: { host: host3, ...label && label !== host3 ? { label } : {} } } : fields;
+  }
+  return fields;
+}
+var approvalNamesNothing = (approval) => (approval?.approvalKind === "access" || approval?.approvalKind === "network") && !approval.target;
+var isSandboxKind = (kind) => kind === "access" || kind === "network";
 function approvalFromPayload(payload) {
   if (!payload || typeof payload !== "object") return null;
   const requestId = String(payload.request_id || payload.prompt_id || "").trim();
   const command = typeof payload.command === "string" ? payload.command : "";
   const description = typeof payload.description === "string" ? payload.description : "";
-  if (!requestId && !command && !description) return null;
+  const kindFields = approvalKindFields(payload);
+  if (!requestId && !command && !description && !kindFields.target) return null;
+  let choices = approvalChoices(payload);
+  if (isSandboxKind(kindFields.approvalKind)) choices = choices.filter((choice) => choice !== "session");
+  if (approvalNamesNothing(kindFields)) choices = ["deny"];
   return {
     requestId,
     command,
-    description: description || "dangerous command",
-    choices: approvalChoices(payload),
-    toolName: typeof payload.tool_name === "string" ? payload.tool_name : ""
+    description: description || (kindFields.approvalKind === "command" ? "dangerous command" : ""),
+    choices,
+    toolName: typeof payload.tool_name === "string" ? payload.tool_name : "",
+    ...kindFields
   };
 }
+var KIND_TITLES = {
+  command: "May I run this?",
+  access: "Folder access needed",
+  network: "Website access needed",
+  schedule: "Schedule this job?",
+  schedule_edit: "Change this job?"
+};
+var approvalTitle = (approval) => KIND_TITLES[approval?.approvalKind] || KIND_TITLES.command;
+function choiceLabel(approval, choice) {
+  if (choice === "once" && approval?.approvalKind && approval.approvalKind !== "command") return "Allow";
+  return CHOICE_LABELS[choice] || choice;
+}
+var accessLevelLabel = (access) => access === "read_write" ? "Read and write" : access === "read" ? "Read only" : "";
 var approvalItemId = (approval) => `approval:${approval.requestId || approval.command}`;
 function upsertApproval(items, approval, now = Date.now()) {
   const id = approvalItemId(approval);
@@ -43538,6 +43587,13 @@ function upsertApproval(items, approval, now = Date.now()) {
 }
 function setApprovalStatus(items, requestId, patch) {
   return items.map((item) => item.kind === "approval" && item.requestId === requestId ? { ...item, ...patch } : item);
+}
+var isPendingSandboxApproval = (item) => item?.kind === "approval" && item.status === "pending" && (item.approvalKind === "access" || item.approvalKind === "network");
+var hasPendingSandboxApproval = (items) => items.some(isPendingSandboxApproval);
+function endTurnApprovals(items, reason = "turn ended") {
+  return items.map(
+    (item) => item.kind === "approval" && item.status === "pending" && !isPendingSandboxApproval(item) ? { ...item, status: "cancelled", reason } : item
+  );
 }
 function cancelApprovals(items, requestIds, reason = "cancelled") {
   const ids = new Set(requestIds);
@@ -44476,6 +44532,7 @@ function createChatController(bot, deps, options = {}) {
     setChat((chat) => applyEvent(chat, event, now()));
     if (!wasBusy && state.chat.busy) onTurnStarted();
     if (wasBusy && !state.chat.busy) onTurnSettled();
+    else if (!state.chat.busy && type === "approval.request") startApprovalPoll();
   }
   function admitSeq(event) {
     const seq = event?.seq;
@@ -44512,8 +44569,10 @@ function createChatController(bot, deps, options = {}) {
     turnSeq += 1;
     setChat((chat) => {
       const done = finishTurn(chat);
-      return { ...done, items: cancelApprovals(done.items.map((item) => item.streaming ? { ...item, streaming: false } : item), [], reason) };
+      const items = done.items.map((item) => item.streaming ? { ...item, streaming: false } : item);
+      return { ...done, items: reason === "turn ended" ? endTurnApprovals(items, reason) : cancelApprovals(items, [], reason) };
     });
+    startApprovalPoll();
   }
   function onRuntimeLost(reason = "session ended") {
     settleTurn(reason);
@@ -45082,16 +45141,18 @@ function createChatController(bot, deps, options = {}) {
   function onTurnSettled() {
     stopApprovalPoll();
     stopWatch();
-    set((s) => ({ chat: { ...s.chat, items: cancelApprovals(s.chat.items, [], "turn ended") } }));
+    set((s) => ({ chat: { ...s.chat, items: endTurnApprovals(s.chat.items, "turn ended") } }));
+    startApprovalPoll();
     maybeFinishRetire();
   }
+  const pollWanted = () => !disposed && !!state.runtimeId && (state.chat.busy || hasPendingSandboxApproval(state.chat.items));
   function startApprovalPoll() {
-    if (pollCancel || disposed || !state.runtimeId || !state.chat.busy) return;
+    if (pollCancel || !pollWanted()) return;
     const tick = async () => {
       pollCancel = null;
-      if (disposed || !state.runtimeId || !state.chat.busy) return;
+      if (!pollWanted()) return;
       await pollApprovals();
-      if (!disposed && !pollCancel && state.runtimeId && state.chat.busy) pollCancel = setTimer2(tick, APPROVAL_POLL_MS);
+      if (!pollCancel && pollWanted()) pollCancel = setTimer2(tick, APPROVAL_POLL_MS);
     };
     pollCancel = setTimer2(tick, 0);
   }
@@ -63379,22 +63440,37 @@ function Thinking({ text: text3 }) {
 function ApprovalCard2({ item, onAnswer }) {
   const pending = item.status === "pending";
   const answering = item.status === "answering";
-  const stateText = item.status === "answered" ? `${CHOICE_LABELS[item.answer] || item.answer}` : item.status === "resolved" ? "Answered in another window" : item.status === "expired" ? "No longer waiting, nothing was approved" : item.status === "cancelled" ? "No longer waiting" : answering ? "Sending…" : "";
+  const stateText = item.status === "answered" ? choiceLabel(item, item.answer) : item.status === "resolved" ? "Answered in another window" : item.status === "expired" ? "No longer waiting, nothing was approved" : item.status === "cancelled" ? "No longer waiting" : answering ? "Sending…" : "";
   const ok = item.status === "answered" && item.answer !== "deny";
-  return /* @__PURE__ */ jsxs26("div", { className: `card${pending ? "" : " is-resolved"}`, role: "group", "aria-label": "Approval needed", children: [
+  const sandbox = item.approvalKind === "access" || item.approvalKind === "network";
+  const namesNothing = approvalNamesNothing(item);
+  return /* @__PURE__ */ jsxs26("div", { className: `card${pending ? "" : " is-resolved"}`, role: "group", "aria-label": "Approval needed", "data-approval-kind": item.approvalKind || "command", children: [
     /* @__PURE__ */ jsx28("div", { className: "card__head", children: /* @__PURE__ */ jsxs26("div", { className: "card__titles", children: [
-      /* @__PURE__ */ jsx28("div", { className: "card__title", children: "May I run this?" }),
-      item.description ? /* @__PURE__ */ jsx28("div", { className: "card__sub", children: item.description }) : null
+      /* @__PURE__ */ jsx28("div", { className: "card__title", children: approvalTitle(item) }),
+      item.description && !sandbox ? /* @__PURE__ */ jsx28("div", { className: "card__sub", children: item.description }) : null
     ] }) }),
-    item.command ? /* @__PURE__ */ jsx28("div", { className: "card__body", children: /* @__PURE__ */ jsx28("code", { children: item.command }) }) : null,
+    item.approvalKind === "access" && item.target ? /* @__PURE__ */ jsxs26("div", { className: "card__body gbo-approval-target", children: [
+      /* @__PURE__ */ jsx28("code", { children: item.target.path }),
+      item.target.access ? /* @__PURE__ */ jsx28("div", { className: "card__sub", children: accessLevelLabel(item.target.access) }) : null
+    ] }) : item.approvalKind === "network" && item.target ? /* @__PURE__ */ jsxs26("div", { className: "card__body gbo-approval-target", children: [
+      /* @__PURE__ */ jsx28("code", { children: item.target.label || item.target.host }),
+      item.target.label ? /* @__PURE__ */ jsx28("div", { className: "card__sub", children: item.target.host }) : null
+    ] }) : namesNothing ? /* @__PURE__ */ jsx28("div", { className: "card__body gbo-approval-target", children: /* @__PURE__ */ jsxs26("div", { className: "card__sub", children: [
+      "The request names no ",
+      item.approvalKind === "access" ? "folder" : "site",
+      ", so it can only be denied."
+    ] }) }) : sandbox && item.description ? /* @__PURE__ */ jsx28("div", { className: "card__sub", children: item.description }) : null,
+    sandbox && item.risk ? /* @__PURE__ */ jsx28("div", { className: "card__sub gbo-approval-risk", children: item.risk }) : null,
+    item.command && !sandbox ? /* @__PURE__ */ jsx28("div", { className: "card__body", children: /* @__PURE__ */ jsx28("code", { children: item.command }) }) : null,
+    sandbox && pending && item.choices.includes("once") ? /* @__PURE__ */ jsx28("div", { className: "card__sub gbo-approval-hint", children: "Allow lasts until the sandbox is switched off." }) : null,
     pending ? /* @__PURE__ */ jsx28("div", { className: "card__actions", children: item.choices.map((choice) => /* @__PURE__ */ jsx28(
       "button",
       {
         type: "button",
-        className: `btn btn--sm ${choice === "once" ? "btn--primary" : "btn--secondary"}`,
+        className: `btn btn--sm ${choice === "once" || namesNothing && choice === "deny" ? "btn--primary" : "btn--secondary"}`,
         disabled: !item.requestId,
         onClick: () => onAnswer(item.requestId, choice),
-        children: CHOICE_LABELS[choice] || choice
+        children: choiceLabel(item, choice)
       },
       choice
     )) }) : /* @__PURE__ */ jsxs26("div", { className: `card__outcome${ok ? " is-ok" : ""}`, children: [

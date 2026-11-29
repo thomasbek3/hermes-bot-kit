@@ -153,6 +153,11 @@ In the override's chat a bot can show cards instead of describing things in pros
   lettered choices, a typed answer in the composer, multi-select with **Answer**. Several questions come one
   at a time, like Grok Bot: a click picks a row, **Next** moves on, **Back** goes back, **Skip** skips that
   question, and **Done** on the last one sends every answer.
+- **Hermes's own approvals work out of the box.** A command ("May I run this?"), a sandbox's folder
+  ("Folder access needed": the folder, read only or read and write, the risk) or site ("Website access
+  needed") request, and on a Hermes with NousResearch/hermes-agent#158289 a model-made job ("Schedule this
+  job?" / "Change this job?"). Folder and site cards offer **Allow** (until the sandbox is switched off),
+  **Always allow** and **Deny**.
 - **Approval, task and email-draft cards need the agent-cards skill.** The bot writes a small `card.v1` JSON
   file in its working directory and puts one `::card{…}` line in its reply; the card updates live as the bot
   rewrites the file, and a button click goes back to the bot as a hidden message. The skill that teaches

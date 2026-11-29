@@ -255,6 +255,38 @@ def check(up, surfaces):
     return missing, agent, counts
 
 
+# ── approval kinds the gateway can send (values, not names) ─────────────────────
+# The kinds Grokbot Override draws with their own card (grokbot-override/src/core/approvals.js
+# APPROVAL_KINDS; test/approval-kinds-compat.test.mjs keeps the two equal). A kind outside this
+# list still shows, but as a plain "May I run this?" card without its folder, site or job.
+KIT_APPROVAL_KINDS = ('command', 'access', 'network', 'schedule', 'schedule_edit')
+
+
+def approval_kinds(root):
+    """The values of tui_gateway/contracts/server_requests.py ApprovalKind, or () when that
+    file or class is absent (Hermes before v0.23.4 sends commands only)."""
+    path = Path(root) / 'tui_gateway/contracts/server_requests.py'
+    try:
+        text = path.read_text(encoding='utf-8')
+    except OSError:
+        return ()
+    kinds, inside = [], False
+    for line in text.splitlines():
+        if not inside:
+            inside = bool(re.match(r'class ApprovalKind\b[^:]*:', line))
+            continue
+        if line.strip() and not line[:1].isspace():
+            break
+        m = re.match(r'\s+\w+\s*(?::[^=]*)?=\s*["\']([^"\']+)["\']', line)
+        if m:
+            kinds.append(m.group(1))
+    return tuple(kinds)
+
+
+def undrawn_approval_kinds(root):
+    return [k for k in approval_kinds(root) if k not in KIT_APPROVAL_KINDS]
+
+
 # ── which Hermes this is (from .git, read as files; git itself is never run) ─────
 def hermes_version(up):
     gitdir = up / '.git'
@@ -354,15 +386,20 @@ def main():
             print(f'MISSING {area}: {name}\t{", ".join(parts)}')
         for rel, token, parts in agent:
             print(f'MISSING agent: {token} in {rel}\t{", ".join(parts)}')
+        for kind in undrawn_approval_kinds(args.hermes_source):
+            print(f'UNDRAWN approval kind: {kind}\tGrokbot Override')
         if not missing and not agent:
             print(f'OK {", ".join(counts)}')
         return 0
 
     errors = [f'{area}: missing upstream: {name}' for area, name, _ in missing]
     errors += [f'agent: missing contract in {rel}: {token}' for rel, token, _ in agent]
+    errors += [f'approval: Hermes sends approval kind "{kind}", which Grokbot Override draws as a plain command card '
+               '(add it to grokbot-override/src/core/approvals.js APPROVAL_KINDS and KIT_APPROVAL_KINDS here)'
+               for kind in undrawn_approval_kinds(args.hermes_source)]
     if errors:
         raise SystemExit('\n'.join(errors))
-    print(f'Hermes source contracts OK ({", ".join(counts)} names checked).')
+    print(f'Hermes source contracts OK ({", ".join(counts)} names checked; approval kinds {", ".join(approval_kinds(args.hermes_source)) or "command only"}).')
     print('This checks source presence, not signatures, rendering, routing, or live model calls.')
     return 0
 

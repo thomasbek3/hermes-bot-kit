@@ -763,7 +763,7 @@ hc_limited() {
 hc_check() {
   local src="${KIT_HERMES_SOURCE:-${H}/hermes-agent}" script="${SELF_DIR}/check-hermes-compat.py"
   local surf="${SELF_DIR}/hermes-surfaces.json" py out rc line version="" counts="" incomplete=""
-  local -a items=()
+  local -a items=() undrawn=()
   if [ ! -d "${src}/apps/desktop" ] && [ ! -d "${src}/tui_gateway" ]; then
     info hermes-source "Hermes source check: skipped (no Hermes Agent source at ${src})"
     return 0
@@ -805,6 +805,10 @@ hc_check() {
       'VERSION '*) version="${line#VERSION }" ;;
       'OK '*) counts="${line#OK }" ;;
       'INCOMPLETE '*) incomplete="${line#INCOMPLETE }" ;;
+      'UNDRAWN '*)
+        line="${line#UNDRAWN }"
+        undrawn+=("${line%%$'\t'*} (affects: ${line#*$'\t'})")
+        ;;
       'MISSING '*)
         line="${line#MISSING }"
         items+=("${line%%$'\t'*} (affects: ${line#*$'\t'})")
@@ -819,6 +823,9 @@ hc_check() {
     ok hermes-source "Hermes source ${version:-version unknown}: every surface the kit uses is there (${src})"
   else
     info hermes-source "Hermes source check: skipped (no answer from the check)"
+  fi
+  if [ "${#undrawn[@]}" -gt 0 ]; then
+    warn hermes-approvals "Hermes ${version:-version unknown} sends ${#undrawn[@]} approval kind(s) the kit draws as a plain command card (no folder, site or job shown); update the kit" "${undrawn[@]}"
   fi
   return 0
 }

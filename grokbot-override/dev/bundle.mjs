@@ -6,13 +6,13 @@ import { mkdirSync, mkdtempSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export async function bundlePreview() {
+export async function bundlePreview(entry = 'dev/preview-entry.tsx') {
   const { build } = await import('esbuild')
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
   mkdirSync(join(root, 'dev/.out'), { recursive: true })
   const out = join(mkdtempSync(join(root, 'dev/.out/preview-')), 'preview.mjs')
   await build({
-    entryPoints: [join(root, 'dev/preview-entry.tsx')],
+    entryPoints: [join(root, entry)],
     bundle: true,
     format: 'esm',
     platform: 'node',

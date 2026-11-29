@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- **Grokbot Override: folder, website and schedule approvals show what they ask.**
+  Hermes v0.23.4 and newer send approval requests with a `kind`: a sandbox asking
+  for a folder (`access`: `path`, read or read/write, a `risk` line) or a site
+  (`network`: `host`, optional `label`). The override read only `command` and
+  `description`, so those drew as "May I run this?" with no command and the words
+  "dangerous command". They now draw like stock Desktop's cards: "Folder access
+  needed" / "Website access needed", the folder or site, read only / read and
+  write, the risk line, and **Allow** (until the sandbox is switched off) /
+  **Always allow** / **Deny** ("this session" is not offered for a sandbox grant).
+  A folder or site request that names nothing can only be denied. Folder and site
+  cards outlive the turn that raised them (the sandbox, not the agent loop, waits on
+  the answer): they stay, and the queue keeps being read, while `approval.pending`
+  lists them, also for a request that arrives between turns. The schedule
+  kinds of NousResearch/hermes-agent#158289 (not merged) are ready: "Schedule this
+  job?" / "Change this job?" with the job from `description`. Unknown kinds still
+  draw as a command card. Names and the risk line show hidden characters as escapes, like stock Desktop. Not carried:
+  Deny's optional reason (stock sends it on the server-request answer; the
+  override answers with `approval.respond`, which has no reason field).
+  `src/core/approvals.js`, `src/ui/Chat.tsx`; tests
+  `grokbot-override/test/approval-kinds.test.mjs`, `approval-kinds-compat.test.mjs`.
+
+- **Doctor and compat check: approval kinds.** `scripts/check-hermes-compat.py`
+  reads the `ApprovalKind` values from the Hermes source and fails (CI) or warns
+  (`install.sh --doctor`, new `hermes-approvals` line) when Hermes can send a kind
+  the override has no card for.
+
 - **Grokbot Override: read bots no longer come back with blue unread dots after
   a Hermes restart.** On a cold start, `refreshRoster()` ran the activity
   tracker before the stock cache or `profiles.list` had answered, so
