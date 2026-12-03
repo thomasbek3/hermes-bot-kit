@@ -621,7 +621,9 @@ function PreviewDirective({ attrs, source, scope }: { attrs: Record<string, stri
     const readFile = (path: string) => (at.preload && at.preload[path] !== undefined ? Promise.resolve(at.preload[path]) : readBotWorkspaceText(at.bot, path, at.sessionId))
     const result = await readBotWorkspaceText(at.bot, rel!, at.sessionId)
     if (!result || result.binary || typeof result.text !== 'string' || result.truncated) return null
-    const files = await readPreviewAssets(result.text, rel, readFile)
+    // Only files whose real path is inside the page's real folder (a
+    // symlink beside the page may lead anywhere); core/directives.js.
+    const files = await readPreviewAssets(result.text, rel, readFile, { pagePath: typeof result.path === 'string' ? result.path : '' })
     return inlinePreviewAssets(result.text, files)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])

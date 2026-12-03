@@ -58,8 +58,8 @@ test('readPreviewAssets: through the given read, skips failures, stops at the by
     if (path === 'w/b.js') throw new Error('gone')
     if (path === 'w/c.js') return { text: 'x', binary: true }
     if (path === 'w/d.css') return { text: 'p{}', truncated: true }
-    return { text: path === 'w/e.js' ? 'é'.repeat(6) : 'aaaa', binary: false }
-  }, { maxBytes: 10 })
+    return { text: path === 'w/e.js' ? 'é'.repeat(6) : 'aaaa', binary: false, path: `/ws/${path}` }
+  }, { maxBytes: 10, pagePath: '/ws/w/page.html' })
   assert.deepEqual(reads, ['w/a.js', 'w/b.js', 'w/c.js', 'w/d.css', 'w/e.js'])
   assert.deepEqual(files, { 'script:a.js': 'aaaa' }, 'e.js is 12 UTF-8 bytes: over what is left, so reading stops')
 })
@@ -108,10 +108,10 @@ test('loader-faithful: Send → "Sent" + Updating… → page re-read in place �
       if (!path.startsWith('/api/fs/read-text')) return undefined
       reads.push(decodeURIComponent(/path=([^&]+)/.exec(path)[1]))
       if (path.includes('week.html')) {
-        return { text: `<html><head><link rel="stylesheet" href="look.css"><script src="lib/draw.js"></script><script src="../secret.js"></script></head><body><p>v${version}</p></body></html>`, binary: false, truncated: false }
+        return { text: `<html><head><link rel="stylesheet" href="look.css"><script src="lib/draw.js"></script><script src="../secret.js"></script></head><body><p>v${version}</p></body></html>`, binary: false, truncated: false, path: '/ws/charts/week.html' }
       }
-      if (path.includes('look.css')) return { text: `p{color:red}/*v${version}*/`, binary: false, truncated: false }
-      if (path.includes('draw.js')) return { text: 'window.drawn=1', binary: false, truncated: false }
+      if (path.includes('look.css')) return { text: `p{color:red}/*v${version}*/`, binary: false, truncated: false, path: '/ws/charts/look.css' }
+      if (path.includes('draw.js')) return { text: 'window.drawn=1', binary: false, truncated: false, path: '/ws/charts/lib/draw.js' }
       return { text: '', binary: true }
     }
   })

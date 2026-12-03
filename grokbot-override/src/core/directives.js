@@ -367,10 +367,18 @@ export function previewAck(token, id, ack) {
 //    starting with a dot, so no `..`; no scheme, no leading `/`, no query or
 //    `%`), ending `.js` / `.mjs` for a script and `.css` for a stylesheet; at
 //    most PREVIEW_ASSET_MAX_FILES files and PREVIEW_ASSET_MAX_BYTES together.
-//    A file that cannot be read is left out and its tag fails as before.
+//    A file that cannot be read is left out and its tag fails as before. The
+//    names are checked as written, but a symlink in the folder could still
+//    point anywhere, so each file is kept only when the real path Hermes read
+//    it from (the read's `path`, resolved with symlinks followed:
+//    hermes_cli/web_server_files.py `_resolve_fs_candidate` `.resolve()`,
+//    web_routers/files.py read-text `"path": str(target)`) lies inside the
+//    page's own real folder (the page read's `path`). No real path on either
+//    read: no file is inlined (the page itself still shows).
 //  - The sent line: after the person Sends a widget's text, the app (never the
-//    page) shows `Sent "<text>"` under the frame, then `Updating…` until the
-//    turn that send started has ended, then re-reads the page so the widget
+//    page) shows `Sent "<text>"` under the frame (`Waiting for <bot> to
+//    finish…` with Dismiss first while the bot is busy), then `Updating…` until
+//    the turn that send's own submit started has ended, then re-reads the page so the widget
 //    updates in place and says `Updated`; a turn that failed (or a re-read
 //    that failed) leaves only the Sent line.
 
@@ -461,11 +469,34 @@ export function previewAssetRefs(html, pageRel) {
 
 const utf8Bytes = text => (typeof TextEncoder === 'function' ? new TextEncoder().encode(text).length : unescape(encodeURIComponent(text)).length)
 
+/** The folder of a real (resolved, absolute) file path, with its trailing
+ *  separator, or '' when the path is not one: `/a/b/p.html` → `/a/b/`,
+ *  `C:\\w\\p.html` → `C:\\w\\`. */
+export function realFolderOf(path) {
+  const value = String(path || '')
+  if (!value || !(value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\'))) return ''
+  if (/(^|[\\/])\.\.?([\\/]|$)/.test(value)) return ''
+  const cut = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'))
+  return cut >= 0 ? value.slice(0, cut + 1) : ''
+}
+
+/** True when the real path `path` is a file inside `folder` (realFolderOf),
+ *  at any depth. */
+export function insideRealFolder(path, folder) {
+  const value = String(path || '')
+  if (!folder || !value.startsWith(folder) || value.length === folder.length) return false
+  return !/(^|[\\/])\.\.?([\\/]|$)/.test(value)
+}
+
 /** Read the files a page names with `read(path)` (the page's own read), one
  *  at a time, until PREVIEW_ASSET_MAX_BYTES; a file that fails, is binary or
- *  truncated is left out. Resolves `{ 'script:name' | 'style:name': text }`. */
-export async function readPreviewAssets(html, pageRel, read, { maxBytes = PREVIEW_ASSET_MAX_BYTES } = {}) {
+ *  truncated, or whose real path (`result.path`) is not inside the page's
+ *  real folder (`pagePath`, the page read's `path`) is left out; without a
+ *  `pagePath` nothing is read. Resolves `{ 'script:name' | 'style:name': text }`. */
+export async function readPreviewAssets(html, pageRel, read, { maxBytes = PREVIEW_ASSET_MAX_BYTES, pagePath = '' } = {}) {
   const files = {}
+  const folder = realFolderOf(pagePath)
+  if (!folder) return files
   let left = maxBytes
   for (const ref of previewAssetRefs(html, pageRel)) {
     if (left <= 0) break
@@ -476,6 +507,8 @@ export async function readPreviewAssets(html, pageRel, read, { maxBytes = PREVIE
       continue
     }
     if (!result || result.binary || result.truncated || typeof result.text !== 'string') continue
+    // A symlink beside the page that leads out of its folder: skipped.
+    if (!insideRealFolder(result.path, folder)) continue
     const bytes = utf8Bytes(result.text)
     if (bytes > left) break
     left -= bytes

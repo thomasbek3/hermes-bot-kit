@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Grokbot Override: widget files cannot escape through a symlink.** A script or
+  stylesheet beside a `::preview` page is inlined only when the real path Hermes
+  read it from (symlinks followed) is inside the page's own real folder; anything
+  else is left out and the page still shows. `src/core/directives.js`,
+  `src/ui/Directives.tsx`; test `grokbot-override/test/hb-ideas-fix1-asset-symlink.test.mjs`.
+
 - **Grokbot Override: a widget or card click to a busy bot now waits.** Card and
   `::preview` widget sends are hidden turns, but Hermes's busy queue merges a
   text-only prompt into a visible one already waiting, so the click could still show

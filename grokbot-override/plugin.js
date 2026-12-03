@@ -43310,8 +43310,22 @@ function previewAssetRefs(html, pageRel) {
   return found;
 }
 var utf8Bytes = (text3) => typeof TextEncoder === "function" ? new TextEncoder().encode(text3).length : unescape(encodeURIComponent(text3)).length;
-async function readPreviewAssets(html, pageRel, read, { maxBytes = PREVIEW_ASSET_MAX_BYTES } = {}) {
+function realFolderOf(path) {
+  const value = String(path || "");
+  if (!value || !(value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("\\\\"))) return "";
+  if (/(^|[\\/])\.\.?([\\/]|$)/.test(value)) return "";
+  const cut2 = Math.max(value.lastIndexOf("/"), value.lastIndexOf("\\"));
+  return cut2 >= 0 ? value.slice(0, cut2 + 1) : "";
+}
+function insideRealFolder(path, folder) {
+  const value = String(path || "");
+  if (!folder || !value.startsWith(folder) || value.length === folder.length) return false;
+  return !/(^|[\\/])\.\.?([\\/]|$)/.test(value);
+}
+async function readPreviewAssets(html, pageRel, read, { maxBytes = PREVIEW_ASSET_MAX_BYTES, pagePath = "" } = {}) {
   const files = {};
+  const folder = realFolderOf(pagePath);
+  if (!folder) return files;
   let left = maxBytes;
   for (const ref of previewAssetRefs(html, pageRel)) {
     if (left <= 0) break;
@@ -43322,6 +43336,7 @@ async function readPreviewAssets(html, pageRel, read, { maxBytes = PREVIEW_ASSET
       continue;
     }
     if (!result || result.binary || result.truncated || typeof result.text !== "string") continue;
+    if (!insideRealFolder(result.path, folder)) continue;
     const bytes = utf8Bytes(result.text);
     if (bytes > left) break;
     left -= bytes;
@@ -57450,7 +57465,7 @@ function PreviewDirective({ attrs, source, scope }) {
     const readFile = (path) => at.preload && at.preload[path] !== void 0 ? Promise.resolve(at.preload[path]) : readBotWorkspaceText(at.bot, path, at.sessionId);
     const result = await readBotWorkspaceText(at.bot, rel, at.sessionId);
     if (!result || result.binary || typeof result.text !== "string" || result.truncated) return null;
-    const files = await readPreviewAssets(result.text, rel, readFile);
+    const files = await readPreviewAssets(result.text, rel, readFile, { pagePath: typeof result.path === "string" ? result.path : "" });
     return inlinePreviewAssets(result.text, files);
   }, [key]);
   React7.useEffect(() => {
