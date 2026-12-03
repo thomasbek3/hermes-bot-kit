@@ -43287,12 +43287,13 @@ function assetOf(scriptAttrs, linkAttrs) {
     const isModule = scriptType === MODULE_TYPE;
     if (!SCRIPT_TYPES.has(scriptType) || !("src" in a3)) return null;
     if ("nomodule" in a3 && !isModule) return null;
-    return { kind: "script", name: previewAssetKey(a3.src), module: isModule, media: "" };
+    const deferred = !isModule && "defer" in a3 && !("async" in a3);
+    return { kind: "script", name: previewAssetKey(a3.src), module: isModule, deferred, media: "" };
   }
   const a2 = tagAttrs(linkAttrs);
   const rel = String(a2.rel || "").toLowerCase().split(/\s+/);
   if (!rel.includes("stylesheet") || rel.includes("alternate") || !("href" in a2)) return null;
-  return { kind: "style", name: previewAssetKey(a2.href), module: false, media: String(a2.media || "") };
+  return { kind: "style", name: previewAssetKey(a2.href), module: false, deferred: false, media: String(a2.media || "") };
 }
 function previewAssetRefs(html, pageRel) {
   const found = [];
@@ -43347,17 +43348,39 @@ async function readPreviewAssets(html, pageRel, read, { maxBytes = PREVIEW_ASSET
 function inlinePreviewAssets(html, files) {
   const doc = String(html || "");
   if (!files || !Object.keys(files).length) return doc;
-  return doc.replace(ASSET_TAG_RE, (whole, scriptAttrs, linkAttrs) => {
-    const asset = assetOf(scriptAttrs, linkAttrs);
+  let bodyClose = -1;
+  for (const m of doc.matchAll(/<\/body\s*>/gi)) bodyClose = m.index;
+  const deferred = [];
+  let out = "";
+  let at = 0;
+  let bodyCloseOut = -1;
+  const copy = (end) => {
+    if (bodyClose >= at && bodyClose < end) bodyCloseOut = out.length + (bodyClose - at);
+    out += doc.slice(at, end);
+  };
+  for (const m of doc.matchAll(ASSET_TAG_RE)) {
+    copy(m.index);
+    at = m.index + m[0].length;
+    const asset = assetOf(m[1], m[2]);
     const text3 = asset ? files[`${asset.kind}:${asset.name}`] : void 0;
-    if (typeof text3 !== "string") return whole;
+    if (typeof text3 !== "string") {
+      out += m[0];
+      continue;
+    }
     if (asset.kind === "script") {
       const body = text3.replace(/<\/(script)/gi, "<\\/$1").replace(/<!--/g, "<\\!--");
-      return `<script${asset.module ? ' type="module"' : ""}>${body}<\/script>`;
+      const tag = `<script${asset.module ? ' type="module"' : ""}>${body}<\/script>`;
+      if (asset.deferred) deferred.push(tag);
+      else out += tag;
+      continue;
     }
     const media = asset.media && !/["<>]/.test(asset.media) ? ` media="${asset.media}"` : "";
-    return `<style${media}>${text3.replace(/<\/(style)/gi, "<\\/$1")}</style>`;
-  });
+    out += `<style${media}>${text3.replace(/<\/(style)/gi, "<\\/$1")}</style>`;
+  }
+  copy(doc.length);
+  if (!deferred.length) return out;
+  const tail = deferred.join("");
+  return bodyCloseOut >= 0 ? out.slice(0, bodyCloseOut) + tail + out.slice(bodyCloseOut) : out + tail;
 }
 function sentLineWords(words) {
   return String(words || "").split(/\s+/).filter(Boolean).join(" ");

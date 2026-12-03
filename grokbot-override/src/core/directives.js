@@ -441,12 +441,17 @@ function assetOf(scriptAttrs, linkAttrs) {
     if (!SCRIPT_TYPES.has(scriptType) || !('src' in a)) return null
     // `nomodule` keeps a classic script from running where modules do.
     if ('nomodule' in a && !isModule) return null
-    return { kind: 'script', name: previewAssetKey(a.src), module: isModule, media: '' }
+    // `defer` on a classic script: it runs after the document is parsed. An
+    // inline script cannot defer, so it is moved to the end of <body>
+    // instead (inlinePreviewAssets). Modules already defer; `async` wins over
+    // `defer` and keeps its place.
+    const deferred = !isModule && 'defer' in a && !('async' in a)
+    return { kind: 'script', name: previewAssetKey(a.src), module: isModule, deferred, media: '' }
   }
   const a = tagAttrs(linkAttrs)
   const rel = String(a.rel || '').toLowerCase().split(/\s+/)
   if (!rel.includes('stylesheet') || rel.includes('alternate') || !('href' in a)) return null
-  return { kind: 'style', name: previewAssetKey(a.href), module: false, media: String(a.media || '') }
+  return { kind: 'style', name: previewAssetKey(a.href), module: false, deferred: false, media: String(a.media || '') }
 }
 
 /** The files a page names that may be read, each once, in page order, at
@@ -518,22 +523,49 @@ export async function readPreviewAssets(html, pageRel, read, { maxBytes = PREVIE
 }
 
 /** The page with each read file in its tag's place (inline `<script>` keeps
- *  `type="module"`, inline `<style>` keeps `media`). A closing tag inside the
- *  file's text is escaped so it cannot end the element early. */
+ *  `type="module"`, inline `<style>` keeps `media`). A classic script that had
+ *  `defer` moves to the end of <body> (or of the page when there is no
+ *  `</body>`), the deferred ones in their original order, so it still runs
+ *  after the document is parsed; a module (inline modules defer already) and
+ *  an `async` script keep their place. A closing tag inside the file's text
+ *  is escaped so it cannot end the element early. */
 export function inlinePreviewAssets(html, files) {
   const doc = String(html || '')
   if (!files || !Object.keys(files).length) return doc
-  return doc.replace(ASSET_TAG_RE, (whole, scriptAttrs, linkAttrs) => {
-    const asset = assetOf(scriptAttrs, linkAttrs)
+  // Where the last `</body>` is (asset tags never contain one).
+  let bodyClose = -1
+  for (const m of doc.matchAll(/<\/body\s*>/gi)) bodyClose = m.index
+  const deferred = []
+  let out = ''
+  let at = 0
+  let bodyCloseOut = -1
+  const copy = end => {
+    if (bodyClose >= at && bodyClose < end) bodyCloseOut = out.length + (bodyClose - at)
+    out += doc.slice(at, end)
+  }
+  for (const m of doc.matchAll(ASSET_TAG_RE)) {
+    copy(m.index)
+    at = m.index + m[0].length
+    const asset = assetOf(m[1], m[2])
     const text = asset ? files[`${asset.kind}:${asset.name}`] : undefined
-    if (typeof text !== 'string') return whole
+    if (typeof text !== 'string') {
+      out += m[0]
+      continue
+    }
     if (asset.kind === 'script') {
       const body = text.replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '<\\!--')
-      return `<script${asset.module ? ' type="module"' : ''}>${body}</script>`
+      const tag = `<script${asset.module ? ' type="module"' : ''}>${body}</script>`
+      if (asset.deferred) deferred.push(tag)
+      else out += tag
+      continue
     }
     const media = asset.media && !/["<>]/.test(asset.media) ? ` media="${asset.media}"` : ''
-    return `<style${media}>${text.replace(/<\/(style)/gi, '<\\/$1')}</style>`
-  })
+    out += `<style${media}>${text.replace(/<\/(style)/gi, '<\\/$1')}</style>`
+  }
+  copy(doc.length)
+  if (!deferred.length) return out
+  const tail = deferred.join('')
+  return bodyCloseOut >= 0 ? out.slice(0, bodyCloseOut) + tail + out.slice(bodyCloseOut) : out + tail
 }
 
 /** The words of the sent line on one line: every run of white space one

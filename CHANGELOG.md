@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Grokbot Override: inlined `defer` scripts still run after the page.** A widget
+  page's `<script defer src>` beside it is inlined at the end of `<body>` (in order)
+  instead of in its place, so it can reach the page's elements as it did before
+  inlining. Modules stay modules; `async` scripts keep their place.
+  `src/core/directives.js`; test `grokbot-override/test/hb-ideas-fix1-defer-scripts.test.mjs`.
+
 - **Grokbot Override: widget files cannot escape through a symlink.** A script or
   stylesheet beside a `::preview` page is inlined only when the real path Hermes
   read it from (symlinks followed) is inside the page's own real folder; anything
