@@ -108,6 +108,7 @@ kit's own JavaScript, and each file that adapts one names the project in a heade
 | A row says what its bot waits for, and chats at work are looked over for waiting ones (`RosterModel.swift` `waitingText`, `rowPreview`, `lookForQuestions`) | `src/core/waiting.js`, `src/ui/Roster.tsx` |
 | A new soul taken up by the open chat on its next turn via Hermes's `sessions refresh-prompts` (`BotDetails.swift` `renewInstructions`) | `src/core/profileConfig.js`, `src/ui/rosterActions.ts` |
 | `/btw` as a side question in a dashed card that is not part of the chat (`SlashCommands.swift` `askAside`, `SlashMenu.swift`) | `src/core/slash.js`, `src/core/session.js`, `src/ui/Chat.tsx` |
+| Mark as read / Mark as unread in a bot's menu (`RosterModel.swift`) | `src/core/unreadStore.js`, `src/ui/app.ts`, `src/ui/RosterMenus.tsx` |
 
 ## The built file
 

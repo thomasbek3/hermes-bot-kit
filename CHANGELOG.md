@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Grokbot Override: Mark as read / Mark as unread.** A bot row's menu (right-click
+  or ⋯) now has **Mark as unread** (the blue dot shows until you open the bot or mark
+  it read) and **Mark as read**. Kept in the override's own unread store in plugin
+  storage, so it survives a restart; nothing is written to the gateway. Idea from
+  dantemoon1/hermes-bot (MIT). `src/core/unreadStore.js`, `src/ui/app.ts`,
+  `src/ui/RosterMenus.tsx`; test `grokbot-override/test/hb-ideas-7-mark-unread.test.mjs`.
+
 - **Grokbot Override: `/btw` side questions.** `/btw <question>` asks the bot a side
   question about the chat (`prompt.btw`); the answer (`btw.complete`) shows in a
   dashed card marked "Not part of the chat" that you can dismiss. It is never added

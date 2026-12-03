@@ -271,6 +271,8 @@ export function RosterPane() {
   useStore(roster2.gatewayMeta)
   useStore(roster2.attention)
   const waitingRows = useStore(roster2.waiting)
+  // Rows' menus say "Mark as read" or "Mark as unread" from the dot's store.
+  useStore(roster2.unread)
   const pins = useStore(app.pinnedBots)
   const ownSections = useStore(app.sections)
   const sectionEdit = useStore(roster2.sectionEdit)

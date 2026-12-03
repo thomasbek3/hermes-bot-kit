@@ -161,7 +161,8 @@ function normalizeEntry(raw) {
     updatedAt,
     ...(seenAt ? { seenAt } : {}),
     ...(latestAt ? { latestAt } : {}),
-    ...(latestSource ? { latestSource } : {})
+    ...(latestSource ? { latestSource } : {}),
+    ...(raw.manualUnread === true ? { manualUnread: true } : {})
   }
 }
 
@@ -190,6 +191,9 @@ export function pruneUnreadStore(store) {
 /** True iff the store entry has latest activity newer than what was seen. */
 export function isEntryUnread(entry) {
   if (!entry || typeof entry !== 'object') return false
+  // "Mark as unread" from the row menu: unread until read (opened, or
+  // "Mark as read"), whatever the counts say.
+  if (entry.manualUnread === true) return true
   const latestTip = String(entry.latestTipId || '')
   const seenTip = String(entry.seenTipId || '')
   const latestCount = finiteCount(entry.latestCount)
@@ -242,7 +246,8 @@ function sameEntry(a, b) {
     a.latestTipId === b.latestTipId &&
     (a.seenAt || 0) === (b.seenAt || 0) &&
     (a.latestAt || 0) === (b.latestAt || 0) &&
-    (a.latestSource || '') === (b.latestSource || '')
+    (a.latestSource || '') === (b.latestSource || '') &&
+    Boolean(a.manualUnread) === Boolean(b.manualUnread)
   )
 }
 
@@ -351,6 +356,11 @@ export function observeBot(store, key, activity, { now = Date.now(), migrateFrom
     if (!migrated && sameEntry(prev, entry) && !(migrateFrom && base[migrateFrom])) return { store, changed: false }
   }
 
+  // A manual "Mark as unread" stays until the bot is read.
+  if (prev?.manualUnread === true && entry.manualUnread !== true) {
+    entry = { ...entry, manualUnread: true }
+    if (!migrated && sameEntry(prev, entry) && !(migrateFrom && base[migrateFrom])) return { store, changed: false }
+  }
   const next = { ...base, [key]: entry }
   if (migrateFrom && migrateFrom !== key) delete next[migrateFrom]
   return { store: pruneUnreadStore(next), changed: true }
@@ -442,6 +452,68 @@ export function markBotSeen(store, bot, sources = [], presentation = null, { now
 
   if (!migrateFrom && sameEntry(prev, entry)) return { store, changed: false }
   const next = { ...store, [key]: entry }
+  if (migrateFrom) delete next[migrateFrom]
+  return { store: pruneUnreadStore(next), changed: true }
+}
+
+// ── Mark as read / Mark as unread (the row menu; idea from
+//    dantemoon1/hermes-bot, MIT) ───────────────────────────────────────────
+// Plugin storage only, never the gateway's ui_meta. Keys resolve exactly as
+// the observer, the seen mark and the dot do (unreadBotKey + the raw
+// connection key it migrates from).
+
+function keysFor(store, bot, sources, ownership) {
+  const key = unreadBotKey(bot, sources, ownership)
+  const raw = rawConnectionKey(bot)
+  return { key, migrateFrom: raw && raw !== key && store[raw] ? raw : '' }
+}
+
+/** "Mark as read": seen = the latest activity recorded, the manual mark
+ *  dropped. No entry (never observed): nothing is unread, no change. */
+export function markBotRead(store, bot, sources = [], { now = Date.now(), ownership = null } = {}) {
+  const { key, migrateFrom } = keysFor(store, bot, sources, ownership)
+  if (!key) return { store, changed: false }
+  const prev = store[key] || (migrateFrom ? store[migrateFrom] : null)
+  if (!prev) return { store, changed: false }
+  const latestAt = storedMs(prev.latestAt)
+  const seenAt = Math.max(storedMs(prev.seenAt), latestAt)
+  const entry = {
+    seenCount: finiteCount(prev.latestCount),
+    seenTipId: String(prev.latestTipId || ''),
+    latestCount: finiteCount(prev.latestCount),
+    latestTipId: String(prev.latestTipId || ''),
+    updatedAt: now,
+    ...(seenAt ? { seenAt } : {}),
+    ...(latestAt ? { latestAt } : {}),
+    ...(prev.latestSource ? { latestSource: prev.latestSource } : {})
+  }
+  if (!migrateFrom && sameEntry(prev, entry)) return { store, changed: false }
+  const next = { ...store, [key]: entry }
+  if (migrateFrom) delete next[migrateFrom]
+  return { store: pruneUnreadStore(next), changed: true }
+}
+
+/** "Mark as unread": the dot shows until the bot is read again (opened in a
+ *  visible pane with a fresh read, or "Mark as read"). A bot never observed
+ *  is seeded from its row first, so later activity is still compared. */
+export function markBotUnread(store, bot, sources = [], { now = Date.now(), ownership = null } = {}) {
+  const { key, migrateFrom } = keysFor(store, bot, sources, ownership)
+  if (!key) return { store, changed: false }
+  let prev = store[key] || (migrateFrom ? store[migrateFrom] : null)
+  if (!prev) {
+    const activity = extractBotActivity(bot)
+    prev = {
+      seenCount: activity ? activity.count : null,
+      seenTipId: activity ? activity.tipId : '',
+      latestCount: activity ? activity.count : null,
+      latestTipId: activity ? activity.tipId : '',
+      updatedAt: now,
+      ...(activity?.at ? { seenAt: activity.at, latestAt: activity.at } : {}),
+      ...(activity ? { latestSource: activity.isCanonical ? 'canonical' : 'last' } : {})
+    }
+  }
+  if (prev.manualUnread === true && !migrateFrom && store[key]) return { store, changed: false }
+  const next = { ...store, [key]: { ...prev, updatedAt: now, manualUnread: true } }
   if (migrateFrom) delete next[migrateFrom]
   return { store: pruneUnreadStore(next), changed: true }
 }

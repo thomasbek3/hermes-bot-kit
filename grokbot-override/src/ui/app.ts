@@ -45,7 +45,7 @@ import { LEGACY_SHOW_WORK_KEY, LEGACY_SHOW_WORK_PLUGIN, loadShowWork, SHOW_WORK_
 import { createActivityTracker } from '../core/activity.js'
 import { createOwnership } from '../core/ownership.js'
 import { createRemoteActivity, REMOTE_ACTIVITY_MS, remoteActivityCarriers, withRemoteSessions } from '../core/remoteActivity.js'
-import { isBotUnread, loadUnreadStore, markBotSeen, observeRoster, UNREAD_STORE_KEY } from '../core/unreadStore.js'
+import { isBotUnread, loadUnreadStore, markBotRead, markBotSeen, markBotUnread, observeRoster, unreadBotKey, UNREAD_STORE_KEY } from '../core/unreadStore.js'
 import { looksUnsupported } from '../core/outcomes.js'
 import { resetMarker, SEEN_KEY, seenFrom, stepMarker } from '../core/newMarker.js'
 import { createRoom, createRoomController, createRoomRequester, listRooms, ROOM_LIST_MS, roomRoute } from '../core/rooms.js'
@@ -520,6 +520,8 @@ function paneVisibleOrUnknown(paneId: string): boolean {
  *  else to read in it. */
 function checkChatSeen(paneId: string, chatState: any) {
   if (!app.enabled.get() || !chatState || chatState.checking) return
+  // Marked unread while its chat was open: not read again until it is opened again.
+  if (chatState.bot && unreadHolds.has(rowKey(chatState.bot))) return
   const phase = chatState.phase
   if (phase !== 'ready' && phase !== 'no-chat') return
   const fresh = chatState.freshHistory
@@ -545,6 +547,45 @@ function checkChatSeen(paneId: string, chatState: any) {
 function recheckAllChatsSeen() {
   if (controller) checkChatSeen(MAIN_PANE_ID, controller.get())
   for (const [id, tab] of tabs) checkChatSeen(`plugin-workspace:${id}`, tab.controller.get())
+}
+
+// ── Mark as read / Mark as unread (row menu; idea from dantemoon1/hermes-bot,
+//    MIT): the plugin's own unread store only, persisted like every other
+//    entry (never the gateway's ui_meta). A bot marked unread while its chat
+//    is on screen keeps the dot until it is opened again (selectBot).
+const unreadHolds = new Set<string>()
+
+function saveUnread(next: Record<string, any>) {
+  roster2.unread.set(next)
+  storageSet(UNREAD_STORE_KEY, next)
+}
+
+function openChatKeys() {
+  const keys = new Set<string>()
+  if (controller) keys.add(controllerKey)
+  for (const tab of tabs.values()) {
+    const bot = tab.controller?.get?.()?.bot
+    if (bot) keys.add(rowKey(bot))
+  }
+  return keys
+}
+
+export function markBotReadNow(bot: any) {
+  const target = freshBot(bot) || bot
+  unreadHolds.delete(rowKey(target))
+  const roster = app.roster.get()
+  const { store: next, changed } = markBotRead(roster2.unread.get(), target, roster.sources, { ownership })
+  if (changed) saveUnread(next)
+}
+
+export function markBotUnreadNow(bot: any) {
+  const target = freshBot(bot) || bot
+  const roster = app.roster.get()
+  if (!unreadBotKey(target, roster.sources, ownership)) return
+  const key = rowKey(target)
+  if (openChatKeys().has(key)) unreadHolds.add(key)
+  const { store: next, changed } = markBotUnread(roster2.unread.get(), target, roster.sources, { ownership })
+  if (changed) saveUnread(next)
 }
 
 /** Whether a bot row paints the plugin's unread dot: the same key resolution
@@ -972,6 +1013,8 @@ const orphanedChats = new Set<any>()
 
 export function selectBot(bot: any, { openWorkspace = true, session = '' }: { openWorkspace?: boolean; session?: string } = {}) {
   const key = rowKey(bot)
+  // Opening it (again) reads it, a manual "Mark as unread" included.
+  unreadHolds.delete(key)
   if (key !== app.selectedKey.get()) app.drawerOpen.set(false)
   app.selectedKey.set(key)
   storageSet('selected', key)

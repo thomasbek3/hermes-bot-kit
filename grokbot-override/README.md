@@ -91,10 +91,17 @@ go back to the override's tab or roster.
 <p align="center">
   <img src="screenshots/slack-strip.png" alt="Add to Slack in three steps: the Add to Slack window with the Acme Team workspace and Connect, the Connected to Acme Team Slack window, and the Slack card reading Connected" width="860">
 </p>
-- Right-click a bot (or its ⋯) for pin, hide, edit profile, skills / tools / model, groups, duplicate,
+- Right-click a bot (or its ⋯) for **Mark as read** / **Mark as unread** (kept in the override's own storage,
+  across restarts), pin, hide, edit profile, skills / tools / model, groups, duplicate,
   delete, a new chat or a second override chat tab beside the first. **+** creates a bot (its Bot Chat is
   born with the intro, as in Bot Mode) or a gateway group chat. The filter button narrows the roster by
   kind (bots / group chats), activity and gateway; hidden bots sit in a **Hidden** section at the bottom.
+- A bot that is **waiting on you** says so in its row instead of its last message: `Waiting for approval`,
+  `Waiting for your answer`, `Waiting for a secret`, `Waiting for a password` or `Waiting to connect` for the
+  open chat; `Waiting for you` for a bot whose chat is not open (found by a light read-only check per
+  machine every 45 s, paused while Hermes is hidden). It clears once answered, here or anywhere else.
+- **`/btw <question>`** asks the bot a side question about the chat. The answer shows in a dashed card marked
+  "Not part of the chat" (dismiss it with its X); it is never added to the conversation.
 - **Group chats** (gateway-owned rooms) are listed under the bots and open as their own tab. A member's
   failed group turn puts the needs-attention badge on its row, like a failed Bot Chat turn.
 - The profile panel creates, edits, runs and deletes scheduled jobs, opens the bot's computer (live screen
@@ -103,7 +110,9 @@ go back to the override's tab or roster.
   **Model** row. It opens the model sheet at once: **Provider**, **Model**, **Effort** (reasoning effort) and
   **Speed** (Standard / Fast / Ultrafast), offering only what the picked model supports (others greyed out:
   "Not supported by this model"); **Default** removes the setting; one Save writes all four to the bot's own
-  Hermes profile. The model lists load in the background, once per machine. The open chat's context and cost
+  Hermes profile. The model lists load in the background, once per machine. A changed **personality**
+  (SOUL) applies from the Bot Chat's next message (Hermes's `sessions refresh-prompts`, where the bot's
+  Hermes has it). The open chat's context and cost
   meter is in the status bar.
 - Replies are **formatted live while they stream**: bold, lists, headings, links, inline code and code blocks
   (with Copy) appear as the bot types, through the same renderer and the same bubble markup as a finished
@@ -176,9 +185,13 @@ In the override's chat a bot can show cards instead of describing things in pros
   way and needs no skill beyond a bot that writes the file. A preview has **no network** (its frame carries
   the policy `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:;
   font-src data:; media-src data: blob:`), so a page must be self-contained: inline styles and scripts,
-  images as `data:` URLs. A page's `window.hermes.send` / `data-hermes-send` message goes out at once only
-  right after you clicked into that frame; otherwise the exact text waits under the frame with **Send** and
-  **Dismiss**.
+  images as `data:` URLs. Scripts (`.js`, `.mjs`) and stylesheets (`.css`) the page loads from its own
+  folder or below (`<script src="chart.js">`, `<link rel="stylesheet" href="css/look.css">`; no `..`, no
+  absolute or web addresses; at most 8 files, 5 MB together) are read from the bot's machine and put inline.
+  A page's `window.hermes.send` / `data-hermes-send` message never goes out by itself: the exact text waits
+  under the frame with **Send** and **Dismiss**. After **Send**, a line under the page says `Sent "…"`, then
+  `Updating…` while the bot works on it, then `Updated` once the page has been read again and redrawn in
+  place. Text with hidden or control characters (or starting with `[system:`) is refused, not offered.
 - **Email drafts need the kit's `email-drafts` agent plugin** ([`../email-drafts`](../email-drafts/README.md),
   per profile). A bot's `email_draft_create` result becomes a card like Grok Bot's, even with work rows hidden:
   the subject, From, "In reply to", editable To and Cc (placeholder `name@example.com`), the editable body with

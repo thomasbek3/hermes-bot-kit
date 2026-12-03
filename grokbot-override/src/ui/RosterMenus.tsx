@@ -5,8 +5,8 @@
 import { botGroups } from '../core/botMeta.js'
 import { isDefaultBot } from '../core/profileOps.js'
 import { ACTIVITY_FILTERS, botSourceStatus, KIND_FILTERS } from '../core/rosterView.js'
-import { app, botSectionId, botsInSection, canPinMore, deleteOwnSection, isPinnedTop, metaFor, moveBotToSection, moveOwnSection, selectBot, toggleTopPin } from './app'
-import { IconChatPlus, IconDuplicate, IconEdit, IconEye, IconEyeOff, IconFolder, IconSettings, IconTab, IconTrash, IconUsers } from './iconsRoster'
+import { app, botIsUnread, botSectionId, botsInSection, canPinMore, deleteOwnSection, isPinnedTop, markBotReadNow, markBotUnreadNow, metaFor, moveBotToSection, moveOwnSection, selectBot, toggleTopPin } from './app'
+import { IconChatPlus, IconCheck, IconDot, IconDuplicate, IconEdit, IconEye, IconEyeOff, IconFolder, IconSettings, IconTab, IconTrash, IconUsers } from './iconsRoster'
 import { IconPin, IconScreen } from './icons'
 import type { MenuEntry } from './kit'
 import { duplicateBot, newChatWith, openInNewTab, togglePinned, toggleHidden } from './rosterActions'
@@ -35,6 +35,7 @@ export function botMenuEntries(bot: any): MenuEntry[] {
     { label: 'Open Bot Chat', icon: <IconChatPlus />, onSelect: () => selectBot(bot) },
     { label: 'Open in new tab', icon: <IconTab />, onSelect: () => void openInNewTab(bot) },
     ...(screenOpener ? [{ label: 'Bot’s computer', icon: <IconScreen />, onSelect: () => screenOpener?.(bot) }] : []),
+    unreadEntry(bot),
     'sep',
     { label: top ? 'Unpin' : 'Pin to top', icon: <IconPin />, disabled: full, meta: full ? '4 max' : undefined, onSelect: () => void toggleTopPin(bot) },
     { label: meta?.pinned ? 'Unpin from section' : 'Pin first in section', icon: <IconPin />, onSelect: () => void togglePinned(bot) },
@@ -50,6 +51,15 @@ export function botMenuEntries(bot: any): MenuEntry[] {
   ]
   if (!isDefaultBot(bot)) entries.push('sep', { label: 'Delete…', icon: <IconTrash />, destructive: true, onSelect: () => openDialog({ kind: 'delete', bot }) })
   return entries
+}
+
+/** Mark as read / Mark as unread: which one depends on the row's dot now
+ *  (the plugin's own unread store, as the dot itself). */
+function unreadEntry(bot: any): MenuEntry {
+  const unread = botIsUnread(bot, roster2.unread.get(), app.roster.get().sources)
+  return unread
+    ? { label: 'Mark as read', icon: <IconCheck />, onSelect: () => markBotReadNow(bot) }
+    : { label: 'Mark as unread', icon: <IconDot />, onSelect: () => markBotUnreadNow(bot) }
 }
 
 /** A bot's "Move to section" submenu: the own sections, then Default (the

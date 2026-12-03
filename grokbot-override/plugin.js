@@ -47410,7 +47410,8 @@ function normalizeEntry(raw) {
     updatedAt,
     ...seenAt ? { seenAt } : {},
     ...latestAt ? { latestAt } : {},
-    ...latestSource ? { latestSource } : {}
+    ...latestSource ? { latestSource } : {},
+    ...raw.manualUnread === true ? { manualUnread: true } : {}
   };
 }
 function loadUnreadStore(saved) {
@@ -47433,6 +47434,7 @@ function pruneUnreadStore(store) {
 }
 function isEntryUnread(entry) {
   if (!entry || typeof entry !== "object") return false;
+  if (entry.manualUnread === true) return true;
   const latestTip = String(entry.latestTipId || "");
   const seenTip = String(entry.seenTipId || "");
   const latestCount = finiteCount(entry.latestCount);
@@ -47463,7 +47465,7 @@ function isBotUnread(store, bot, sources = [], ownership2 = null) {
 function sameEntry(a2, b2) {
   if (a2 === b2) return true;
   if (!a2 || !b2) return false;
-  return a2.seenCount === b2.seenCount && a2.seenTipId === b2.seenTipId && a2.latestCount === b2.latestCount && a2.latestTipId === b2.latestTipId && (a2.seenAt || 0) === (b2.seenAt || 0) && (a2.latestAt || 0) === (b2.latestAt || 0) && (a2.latestSource || "") === (b2.latestSource || "");
+  return a2.seenCount === b2.seenCount && a2.seenTipId === b2.seenTipId && a2.latestCount === b2.latestCount && a2.latestTipId === b2.latestTipId && (a2.seenAt || 0) === (b2.seenAt || 0) && (a2.latestAt || 0) === (b2.latestAt || 0) && (a2.latestSource || "") === (b2.latestSource || "") && Boolean(a2.manualUnread) === Boolean(b2.manualUnread);
 }
 function observeBot(store, key, activity2, { now = Date.now(), migrateFrom = "" } = {}) {
   if (!key || !activity2) return { store, changed: false };
@@ -47551,6 +47553,10 @@ function observeBot(store, key, activity2, { now = Date.now(), migrateFrom = "" 
     };
     if (!migrated && sameEntry(prev, entry) && !(migrateFrom && base4[migrateFrom])) return { store, changed: false };
   }
+  if (prev?.manualUnread === true && entry.manualUnread !== true) {
+    entry = { ...entry, manualUnread: true };
+    if (!migrated && sameEntry(prev, entry) && !(migrateFrom && base4[migrateFrom])) return { store, changed: false };
+  }
   const next = { ...base4, [key]: entry };
   if (migrateFrom && migrateFrom !== key) delete next[migrateFrom];
   return { store: pruneUnreadStore(next), changed: true };
@@ -47603,6 +47609,54 @@ function markBotSeen(store, bot, sources = [], presentation = null, { now = Date
   };
   if (!migrateFrom && sameEntry(prev, entry)) return { store, changed: false };
   const next = { ...store, [key]: entry };
+  if (migrateFrom) delete next[migrateFrom];
+  return { store: pruneUnreadStore(next), changed: true };
+}
+function keysFor(store, bot, sources, ownership2) {
+  const key = unreadBotKey(bot, sources, ownership2);
+  const raw = rawConnectionKey(bot);
+  return { key, migrateFrom: raw && raw !== key && store[raw] ? raw : "" };
+}
+function markBotRead(store, bot, sources = [], { now = Date.now(), ownership: ownership2 = null } = {}) {
+  const { key, migrateFrom } = keysFor(store, bot, sources, ownership2);
+  if (!key) return { store, changed: false };
+  const prev = store[key] || (migrateFrom ? store[migrateFrom] : null);
+  if (!prev) return { store, changed: false };
+  const latestAt = storedMs(prev.latestAt);
+  const seenAt = Math.max(storedMs(prev.seenAt), latestAt);
+  const entry = {
+    seenCount: finiteCount(prev.latestCount),
+    seenTipId: String(prev.latestTipId || ""),
+    latestCount: finiteCount(prev.latestCount),
+    latestTipId: String(prev.latestTipId || ""),
+    updatedAt: now,
+    ...seenAt ? { seenAt } : {},
+    ...latestAt ? { latestAt } : {},
+    ...prev.latestSource ? { latestSource: prev.latestSource } : {}
+  };
+  if (!migrateFrom && sameEntry(prev, entry)) return { store, changed: false };
+  const next = { ...store, [key]: entry };
+  if (migrateFrom) delete next[migrateFrom];
+  return { store: pruneUnreadStore(next), changed: true };
+}
+function markBotUnread(store, bot, sources = [], { now = Date.now(), ownership: ownership2 = null } = {}) {
+  const { key, migrateFrom } = keysFor(store, bot, sources, ownership2);
+  if (!key) return { store, changed: false };
+  let prev = store[key] || (migrateFrom ? store[migrateFrom] : null);
+  if (!prev) {
+    const activity2 = extractBotActivity(bot);
+    prev = {
+      seenCount: activity2 ? activity2.count : null,
+      seenTipId: activity2 ? activity2.tipId : "",
+      latestCount: activity2 ? activity2.count : null,
+      latestTipId: activity2 ? activity2.tipId : "",
+      updatedAt: now,
+      ...activity2?.at ? { seenAt: activity2.at, latestAt: activity2.at } : {},
+      ...activity2 ? { latestSource: activity2.isCanonical ? "canonical" : "last" } : {}
+    };
+  }
+  if (prev.manualUnread === true && !migrateFrom && store[key]) return { store, changed: false };
+  const next = { ...store, [key]: { ...prev, updatedAt: now, manualUnread: true } };
   if (migrateFrom) delete next[migrateFrom];
   return { store: pruneUnreadStore(next), changed: true };
 }
@@ -53004,6 +53058,7 @@ function paneVisibleOrUnknown(paneId) {
 }
 function checkChatSeen(paneId, chatState) {
   if (!app.enabled.get() || !chatState || chatState.checking) return;
+  if (chatState.bot && unreadHolds.has(rowKey(chatState.bot))) return;
   const phase = chatState.phase;
   if (phase !== "ready" && phase !== "no-chat") return;
   const fresh = chatState.freshHistory;
@@ -53028,6 +53083,36 @@ function checkChatSeen(paneId, chatState) {
 function recheckAllChatsSeen() {
   if (controller) checkChatSeen(MAIN_PANE_ID, controller.get());
   for (const [id, tab] of tabs) checkChatSeen(`plugin-workspace:${id}`, tab.controller.get());
+}
+var unreadHolds = /* @__PURE__ */ new Set();
+function saveUnread(next) {
+  roster2.unread.set(next);
+  storageSet2(UNREAD_STORE_KEY, next);
+}
+function openChatKeys() {
+  const keys2 = /* @__PURE__ */ new Set();
+  if (controller) keys2.add(controllerKey);
+  for (const tab of tabs.values()) {
+    const bot = tab.controller?.get?.()?.bot;
+    if (bot) keys2.add(rowKey(bot));
+  }
+  return keys2;
+}
+function markBotReadNow(bot) {
+  const target = freshBot(bot) || bot;
+  unreadHolds.delete(rowKey(target));
+  const roster = app.roster.get();
+  const { store: next, changed } = markBotRead(roster2.unread.get(), target, roster.sources, { ownership });
+  if (changed) saveUnread(next);
+}
+function markBotUnreadNow(bot) {
+  const target = freshBot(bot) || bot;
+  const roster = app.roster.get();
+  if (!unreadBotKey(target, roster.sources, ownership)) return;
+  const key = rowKey(target);
+  if (openChatKeys().has(key)) unreadHolds.add(key);
+  const { store: next, changed } = markBotUnread(roster2.unread.get(), target, roster.sources, { ownership });
+  if (changed) saveUnread(next);
 }
 function botIsUnread(bot, unread, sources) {
   return isBotUnread(unread, bot, sources, ownership);
@@ -53340,6 +53425,7 @@ function holdsOtherChat(chat, storedId) {
 var orphanedChats = /* @__PURE__ */ new Set();
 function selectBot(bot, { openWorkspace = true, session = "" } = {}) {
   const key = rowKey(bot);
+  unreadHolds.delete(key);
   if (key !== app.selectedKey.get()) app.drawerOpen.set(false);
   app.selectedKey.set(key);
   storageSet2("selected", key);
@@ -56575,6 +56661,10 @@ var IconSettings = () => /* @__PURE__ */ jsxs5("svg", { ...base2, children: [
   /* @__PURE__ */ jsx6("path", { d: "M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-2.7-1.1l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0-1.1-2.7H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.1-2.7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 2.7-1.1V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 2.7 1.1l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0 1.1 2.7H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1Z" })
 ] });
 var IconCheck = () => /* @__PURE__ */ jsx6("svg", { ...base2, strokeWidth: 2.2, children: /* @__PURE__ */ jsx6("path", { d: "m5 12.5 4.5 4.5L19 7.5" }) });
+var IconDot = () => /* @__PURE__ */ jsxs5("svg", { ...base2, children: [
+  /* @__PURE__ */ jsx6("path", { d: "M20 12a8 8 0 0 1-11.6 7.1L4 20l.9-4.4A8 8 0 1 1 20 12Z" }),
+  /* @__PURE__ */ jsx6("circle", { cx: "12", cy: "12", r: "2.2", fill: "currentColor", stroke: "none" })
+] });
 var IconFolder = () => /* @__PURE__ */ jsx6("svg", { ...base2, children: /* @__PURE__ */ jsx6("path", { d: "M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" }) });
 
 // src/ui/kit.tsx
@@ -62603,6 +62693,7 @@ function botMenuEntries(bot) {
     { label: "Open Bot Chat", icon: /* @__PURE__ */ jsx22(IconChatPlus, {}), onSelect: () => selectBot(bot) },
     { label: "Open in new tab", icon: /* @__PURE__ */ jsx22(IconTab, {}), onSelect: () => void openInNewTab(bot) },
     ...screenOpener ? [{ label: "Bot’s computer", icon: /* @__PURE__ */ jsx22(IconScreen, {}), onSelect: () => screenOpener?.(bot) }] : [],
+    unreadEntry(bot),
     "sep",
     { label: top ? "Unpin" : "Pin to top", icon: /* @__PURE__ */ jsx22(IconPin, {}), disabled: full, meta: full ? "4 max" : void 0, onSelect: () => void toggleTopPin(bot) },
     { label: meta?.pinned ? "Unpin from section" : "Pin first in section", icon: /* @__PURE__ */ jsx22(IconPin, {}), onSelect: () => void togglePinned(bot) },
@@ -62618,6 +62709,10 @@ function botMenuEntries(bot) {
   ];
   if (!isDefaultBot(bot)) entries.push("sep", { label: "Delete…", icon: /* @__PURE__ */ jsx22(IconTrash, {}), destructive: true, onSelect: () => openDialog({ kind: "delete", bot }) });
   return entries;
+}
+function unreadEntry(bot) {
+  const unread = botIsUnread(bot, roster2.unread.get(), app.roster.get().sources);
+  return unread ? { label: "Mark as read", icon: /* @__PURE__ */ jsx22(IconCheck, {}), onSelect: () => markBotReadNow(bot) } : { label: "Mark as unread", icon: /* @__PURE__ */ jsx22(IconDot, {}), onSelect: () => markBotUnreadNow(bot) };
 }
 function moveToSectionEntries(bot) {
   const current = botSectionId(bot);
@@ -65012,6 +65107,7 @@ function RosterPane() {
   useStore(roster2.gatewayMeta);
   useStore(roster2.attention);
   const waitingRows = useStore(roster2.waiting);
+  useStore(roster2.unread);
   const pins = useStore(app.pinnedBots);
   const ownSections = useStore(app.sections);
   const sectionEdit = useStore(roster2.sectionEdit);
