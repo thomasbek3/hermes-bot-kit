@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Grokbot Override: roster rows say when a bot is waiting on you.** A bot blocked
+  on you shows `Waiting for approval`, `Waiting for your answer`, `Waiting for a
+  secret`, `Waiting for a password` or `Waiting to connect` instead of its last
+  message (the open chat knows the exact kind). Bots whose chat is not open are found
+  by a read-only `session.active_list` in the existing per-connection background pass
+  (a few bots per pass, every 45 s, backed off and paused while hidden); Hermes does
+  not say what those wait for, so they read `Waiting for you`. The amber dot is
+  unchanged. Idea from dantemoon1/hermes-bot (MIT). `src/core/waiting.js`,
+  `src/ui/app.ts`, `src/ui/Roster.tsx`; test `grokbot-override/test/hb-ideas-4-waiting-rows.test.mjs`.
+
 - **Grokbot Override: widget and card sends refuse hidden characters.** Text a
   `::preview` widget or a card button asks to send is refused (with the chat's own
   error line, nothing sent) when it holds bidi overrides, zero-width or other

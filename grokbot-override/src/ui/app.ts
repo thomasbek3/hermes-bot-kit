@@ -15,6 +15,7 @@ import {
   mergeRoster,
   ownSectionOf,
   readStockRoster,
+  botSourceStatus,
   rowKey,
   sourceUnreachable
 } from '../core/roster.js'
@@ -22,6 +23,7 @@ import { botRestScope, botRouteProblem, botWorkspaceOwnerKey, createBotRequester
 import { cronListParams, cronToggleParams, jobActive, sortJobs } from '../core/cron.js'
 import { filePath, isDataUrl, mediaReadRequest } from '../core/media.js'
 import { workspaceReadRequest } from '../core/directives.js'
+import { createWaitingTracker, WAITING_POLL_MS } from '../core/waiting.js'
 import { transcribeRequest } from '../core/voice.js'
 import { createChatController, IDLE_REFRESH_MS, seedFromState } from '../core/session.js'
 import { createStockController, OVERRIDE_ROSTER_PANE_ID, STOCK_PANE_ID } from '../core/stock.js'
@@ -621,6 +623,34 @@ let ownReadWanted = true
 export const UNION_LANE = '*union'
 let lastSeenVisible = true
 const idleRotation = createIdleRotation()
+// "Waiting for…" on rows whose chat is not open (core/waiting.js): a
+// read-only session.active_list per connection lane, a few bots per pass.
+const waitingTracker = createWaitingTracker({
+  keyOf: (bot: any) => rowKey(bot),
+  request: (bot: any) => {
+    if (!requestForBot) return Promise.reject(new Error('not started'))
+    return requestForBot(bot, 'session.active_list', { profile: String(bot?.name || 'default') })
+  },
+  set: (next: Record<string, any>) => roster2.waiting.set(next)
+})
+
+/** The rows the waiting pass may ask about, by connection lane: not the open
+ *  chat's (its own state says), not ghosts, only reachable sources. */
+function waitingBotsByLane() {
+  const byLane = new Map<string, any[]>()
+  const rows = app.roster.get().rows || []
+  waitingTracker.prune(rows.map((bot: any) => rowKey(bot)))
+  for (const bot of rows) {
+    const key = rowKey(bot)
+    if (!bot || bot.ghost || (controller && key === controllerKey)) continue
+    if (!botSourceStatus(bot).available) continue
+    const lane = botLane(bot)
+    const list = byLane.get(lane) || []
+    list.push(bot)
+    byLane.set(lane, list)
+  }
+  return byLane
+}
 
 /** Both sides of every visibility change, from the visibilitychange event
  *  and from the 3 s tick (a missed event): on hidden -> visible, however
@@ -657,6 +687,9 @@ function pumpPolls() {
   }
   for (const [chatLane, chats] of idleChatsByLane()) {
     after(polls.run(chatLane, 'idle', IDLE_REFRESH_MS, live => idleRotation.pass(chatLane, chats, live, isVisible)))
+  }
+  for (const [waitLane, bots] of waitingBotsByLane()) {
+    after(polls.run(waitLane, 'waiting', WAITING_POLL_MS, live => waitingTracker.pass(waitLane, bots, live)))
   }
 }
 
@@ -913,6 +946,8 @@ function disposeController({ hard = false } = {}) {
 function adopt(next: any, key: string) {
   controllerKey = key
   controller = next
+  // The open chat's own state says what it waits for from now on.
+  waitingTracker.forget(key)
   offController = next.subscribe((state: any) => {
     app.chat.set(state)
     checkChatSeen(MAIN_PANE_ID, state)
@@ -1911,6 +1946,7 @@ function disable() {
   pollEpoch += 1
   polls.reset()
   idleRotation.reset()
+  waitingTracker.reset()
   supersedeReads()
   activity.reseed()
   activityPaused = false

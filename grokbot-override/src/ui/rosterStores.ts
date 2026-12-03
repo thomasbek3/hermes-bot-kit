@@ -47,6 +47,9 @@ export const roster2 = {
   metaWrites: createStore<Record<string, any>>({}),
   /** R15: roster key -> {reason, at, message}. */
   attention: createStore<Record<string, any>>({}),
+  /** R16: roster key -> { since } for bots whose chat (not open here) the
+   *  gateway lists as waiting on the person (core/waiting.js). */
+  waiting: createStore<Record<string, { since: number }>>({}),
   /** R9: a roster re-read in flight. */
   retrying: createStore(false),
   /** Which dialog is open (one at a time). */

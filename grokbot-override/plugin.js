@@ -43365,6 +43365,192 @@ function chatTurnSnapshot(state) {
   return { busy: Boolean(state?.chat?.busy), errors };
 }
 
+// src/core/activity.js
+function botActivitySession(bot) {
+  const preferred = bot?.canonical_session;
+  const last = bot?.last_session;
+  if (!preferred || !last) return preferred || last || null;
+  return (preferred.last_active || 0) >= (last.last_active || 0) ? preferred : last;
+}
+function botCanonicalSessionId(bot) {
+  return bot?.canonical_session?.resolved_id ?? bot?.canonical_session?.id ?? null;
+}
+function createActivityTracker(deps) {
+  const watermarks = /* @__PURE__ */ new Map();
+  const lastToasted = /* @__PURE__ */ new Map();
+  let seeded = false;
+  function track(roster) {
+    const list = Array.isArray(roster) ? roster : [];
+    if (!list.length) return;
+    const seeding = !seeded;
+    seeded = true;
+    for (const bot of list) {
+      const key = rowKey(bot);
+      const activity2 = botActivitySession(bot);
+      const ts = Number(activity2?.last_active || 0);
+      const seen = watermarks.has(key);
+      const prev = seen ? watermarks.get(key) : 0;
+      watermarks.set(key, Math.max(prev, ts));
+      if (seeding || !seen || ts <= prev) {
+        lastToasted.set(key, String(activity2?.preview || "").trim());
+        continue;
+      }
+      if (deps.selectedKey() === key) {
+        deps.readOpen?.(bot);
+        deps.refreshOpen?.(bot);
+        continue;
+      }
+      if (isSilenceReply(String(activity2?.preview || ""))) continue;
+      const canonical2 = botCanonicalSessionId(bot);
+      if (canonical2) deps.markUnread?.(canonical2, bot.name);
+      if (deps.isHidden?.(bot)) continue;
+      const preview = String(activity2?.preview || "").trim();
+      if (lastToasted.get(key) === preview) continue;
+      lastToasted.set(key, preview);
+      if (deps.toastsEnabled?.()) {
+        const label = deps.label ? deps.label(bot) : String(bot.name);
+        const inbound = /^Message from/i.test(preview);
+        deps.notify?.({
+          kind: "info",
+          title: inbound ? `🤖 New message for ${label}` : `${label} has new activity`,
+          message: preview.slice(0, 140) || "Open the chat to see it."
+        });
+      }
+    }
+  }
+  function reseed() {
+    seeded = false;
+    watermarks.clear();
+    lastToasted.clear();
+  }
+  return { track, reseed };
+}
+
+// src/core/waiting.js
+var WAITING_POLL_MS = 45e3;
+var WAITING_MAX_PER_PASS = 3;
+var WAITING_UNKNOWN_TEXT = "Waiting for you";
+var TEXTS = {
+  approval: "Waiting for approval",
+  clarify: "Waiting for your answer",
+  secret: "Waiting for a secret",
+  sudo: "Waiting for a password",
+  "vault-unlock": "Waiting for a password",
+  "vault-login": "Waiting for a password",
+  "vault-code": "Waiting for your answer",
+  connection: "Waiting to connect"
+};
+function waitingText(kind) {
+  if (!kind) return "";
+  return TEXTS[kind] || WAITING_UNKNOWN_TEXT;
+}
+function openChatWaitingKind(state) {
+  const chat = state?.chat;
+  if (!chat) return "";
+  if (Array.isArray(chat.items) && chat.items.some((item) => item?.kind === "approval" && item.status === "pending")) return "approval";
+  const waiting = chat.waiting;
+  if (!waiting || !waiting.kind) return "";
+  if (waiting.kind === "connection" && waiting.settled) return "";
+  return String(waiting.kind);
+}
+function botChatIds(bot) {
+  const ids = /* @__PURE__ */ new Set();
+  for (const id of [bot?.canonical_session?.id, bot?.canonical_session?.resolved_id, botCanonicalSessionId(bot)]) {
+    if (id) ids.add(String(id));
+  }
+  return ids;
+}
+function listedRow(sessions, ids) {
+  for (const row of sessions) {
+    if (ids.has(String(row?.session_key || "")) || ids.has(String(row?.id || ""))) return row;
+  }
+  return null;
+}
+function createWaitingTracker(deps) {
+  const now = typeof deps.now === "function" ? deps.now : () => Date.now();
+  let entries = {};
+  const cursors = /* @__PURE__ */ new Map();
+  const unsupported = /* @__PURE__ */ new Set();
+  const publish = (next) => {
+    entries = next;
+    deps.set(entries);
+  };
+  const mark = (key, waiting) => {
+    if (waiting && !entries[key]) publish({ ...entries, [key]: { since: now() } });
+    else if (!waiting && entries[key]) {
+      const next = { ...entries };
+      delete next[key];
+      publish(next);
+    }
+  };
+  function pick(lane, bots) {
+    const waiting = bots.filter((bot) => entries[deps.keyOf(bot)]);
+    const rest = bots.filter((bot) => !entries[deps.keyOf(bot)]);
+    const picked = waiting.slice(0, WAITING_MAX_PER_PASS);
+    if (picked.length < WAITING_MAX_PER_PASS && rest.length) {
+      const start2 = (cursors.get(lane) || 0) % rest.length;
+      const count = Math.min(rest.length, WAITING_MAX_PER_PASS - picked.length);
+      for (let i = 0; i < count; i += 1) picked.push(rest[(start2 + i) % rest.length]);
+      cursors.set(lane, (start2 + count) % rest.length);
+    }
+    return picked;
+  }
+  async function pass(lane, bots, live = () => true) {
+    if (unsupported.has(lane)) return true;
+    const eligible = (Array.isArray(bots) ? bots : []).filter((bot) => botChatIds(bot).size > 0);
+    let ok = true;
+    const answered = /* @__PURE__ */ new Set();
+    for (const bot of pick(lane, eligible)) {
+      const key = deps.keyOf(bot);
+      if (answered.has(key)) continue;
+      if (!live()) return ok;
+      let res;
+      try {
+        res = await deps.request(bot);
+      } catch (error) {
+        if (looksUnsupported(error)) {
+          unsupported.add(lane);
+          for (const other of eligible) mark(deps.keyOf(other), false);
+          return true;
+        }
+        ok = false;
+        continue;
+      }
+      if (!live()) return ok;
+      if (!Array.isArray(res?.sessions)) {
+        ok = false;
+        continue;
+      }
+      for (const other of eligible) {
+        const otherKey = deps.keyOf(other);
+        const row = listedRow(res.sessions, botChatIds(other));
+        if (otherKey !== key && !row) continue;
+        answered.add(otherKey);
+        mark(otherKey, String(row?.status || "") === "waiting");
+      }
+    }
+    return ok;
+  }
+  return {
+    pass,
+    get: () => entries,
+    forget: (key) => mark(key, false),
+    prune(keys2) {
+      const keep = new Set(keys2);
+      const stale = Object.keys(entries).filter((key) => !keep.has(key));
+      if (!stale.length) return;
+      const next = { ...entries };
+      for (const key of stale) delete next[key];
+      publish(next);
+    },
+    reset() {
+      cursors.clear();
+      unsupported.clear();
+      if (Object.keys(entries).length) publish({});
+    }
+  };
+}
+
 // src/core/voice.js
 var TRANSCRIBE_MIN_MS = 18e4;
 var TRANSCRIBE_MAX_MS = 6e5;
@@ -46686,67 +46872,6 @@ function activityLabel(chat, showWork) {
   return "Thinking";
 }
 
-// src/core/activity.js
-function botActivitySession(bot) {
-  const preferred = bot?.canonical_session;
-  const last = bot?.last_session;
-  if (!preferred || !last) return preferred || last || null;
-  return (preferred.last_active || 0) >= (last.last_active || 0) ? preferred : last;
-}
-function botCanonicalSessionId(bot) {
-  return bot?.canonical_session?.resolved_id ?? bot?.canonical_session?.id ?? null;
-}
-function createActivityTracker(deps) {
-  const watermarks = /* @__PURE__ */ new Map();
-  const lastToasted = /* @__PURE__ */ new Map();
-  let seeded = false;
-  function track(roster) {
-    const list = Array.isArray(roster) ? roster : [];
-    if (!list.length) return;
-    const seeding = !seeded;
-    seeded = true;
-    for (const bot of list) {
-      const key = rowKey(bot);
-      const activity2 = botActivitySession(bot);
-      const ts = Number(activity2?.last_active || 0);
-      const seen = watermarks.has(key);
-      const prev = seen ? watermarks.get(key) : 0;
-      watermarks.set(key, Math.max(prev, ts));
-      if (seeding || !seen || ts <= prev) {
-        lastToasted.set(key, String(activity2?.preview || "").trim());
-        continue;
-      }
-      if (deps.selectedKey() === key) {
-        deps.readOpen?.(bot);
-        deps.refreshOpen?.(bot);
-        continue;
-      }
-      if (isSilenceReply(String(activity2?.preview || ""))) continue;
-      const canonical2 = botCanonicalSessionId(bot);
-      if (canonical2) deps.markUnread?.(canonical2, bot.name);
-      if (deps.isHidden?.(bot)) continue;
-      const preview = String(activity2?.preview || "").trim();
-      if (lastToasted.get(key) === preview) continue;
-      lastToasted.set(key, preview);
-      if (deps.toastsEnabled?.()) {
-        const label = deps.label ? deps.label(bot) : String(bot.name);
-        const inbound = /^Message from/i.test(preview);
-        deps.notify?.({
-          kind: "info",
-          title: inbound ? `🤖 New message for ${label}` : `${label} has new activity`,
-          message: preview.slice(0, 140) || "Open the chat to see it."
-        });
-      }
-    }
-  }
-  function reseed() {
-    seeded = false;
-    watermarks.clear();
-    lastToasted.clear();
-  }
-  return { track, reseed };
-}
-
 // src/core/ownership.js
 function sourceHostId(source) {
   if (!source || typeof source !== "object") return "";
@@ -49402,6 +49527,9 @@ var roster2 = {
   metaWrites: createStore({}),
   /** R15: roster key -> {reason, at, message}. */
   attention: createStore({}),
+  /** R16: roster key -> { since } for bots whose chat (not open here) the
+   *  gateway lists as waiting on the person (core/waiting.js). */
+  waiting: createStore({}),
   /** R9: a roster re-read in flight. */
   retrying: createStore(false),
   /** Which dialog is open (one at a time). */
@@ -51956,6 +52084,9 @@ var ROSTER_CSS = (
   background: var(--gbo-ring); color: #fff; font: 600 10px/15px var(--gbo-font);
 }
 .gbo-attn { width: 14px; height: 14px; flex: none; color: var(--gbo-warning); }
+/* A bot blocked on the person: "Waiting for …" in place of its last message
+   (one line, cut with an ellipsis like any preview; the amber dot stays). */
+.gbo-row-preview.is-waiting { color: var(--gbo-warning); font-weight: 500; }
 .gbo-row-flag { width: 11px; height: 11px; flex: none; color: var(--gbo-faint-fg); }
 .gbo-hidden-head { border-top: 1px solid var(--gbo-border); margin-top: 6px; }
 .gbo-row.is-hidden { opacity: .6; }
@@ -52833,6 +52964,29 @@ var ownReadWanted = true;
 var UNION_LANE = "*union";
 var lastSeenVisible = true;
 var idleRotation = createIdleRotation();
+var waitingTracker = createWaitingTracker({
+  keyOf: (bot) => rowKey(bot),
+  request: (bot) => {
+    if (!requestForBot) return Promise.reject(new Error("not started"));
+    return requestForBot(bot, "session.active_list", { profile: String(bot?.name || "default") });
+  },
+  set: (next) => roster2.waiting.set(next)
+});
+function waitingBotsByLane() {
+  const byLane = /* @__PURE__ */ new Map();
+  const rows = app.roster.get().rows || [];
+  waitingTracker.prune(rows.map((bot) => rowKey(bot)));
+  for (const bot of rows) {
+    const key = rowKey(bot);
+    if (!bot || bot.ghost || controller && key === controllerKey) continue;
+    if (!botSourceStatus(bot).available) continue;
+    const lane = botLane(bot);
+    const list = byLane.get(lane) || [];
+    list.push(bot);
+    byLane.set(lane, list);
+  }
+  return byLane;
+}
 function noteVisibility() {
   const visible2 = isVisible();
   if (visible2 && !lastSeenVisible) polls.resume();
@@ -52861,6 +53015,9 @@ function pumpPolls() {
   }
   for (const [chatLane, chats] of idleChatsByLane()) {
     after(polls.run(chatLane, "idle", IDLE_REFRESH_MS, (live) => idleRotation.pass(chatLane, chats, live, isVisible)));
+  }
+  for (const [waitLane, bots] of waitingBotsByLane()) {
+    after(polls.run(waitLane, "waiting", WAITING_POLL_MS, (live) => waitingTracker.pass(waitLane, bots, live)));
   }
 }
 function idleChatsByLane() {
@@ -53048,6 +53205,7 @@ function disposeController({ hard = false } = {}) {
 function adopt(next, key) {
   controllerKey = key;
   controller = next;
+  waitingTracker.forget(key);
   offController = next.subscribe((state2) => {
     app.chat.set(state2);
     checkChatSeen(MAIN_PANE_ID, state2);
@@ -53804,6 +53962,7 @@ function disable() {
   pollEpoch += 1;
   polls.reset();
   idleRotation.reset();
+  waitingTracker.reset();
   supersedeReads();
   activity.reseed();
   activityPaused = false;
@@ -64549,12 +64708,20 @@ function useNow(ms = 3e4) {
   }, [ms]);
   return now;
 }
-function BotRow({ bot, selected, working, livePreview, now, hidden = false }) {
+function BotRow({
+  bot,
+  selected,
+  working,
+  livePreview,
+  now,
+  hidden = false,
+  waiting = ""
+}) {
   const meta = metaFor(bot);
   const name = displayName(bot, meta);
   const { preview, at } = previewOf(bot);
   const dim = sourceUnreachable(bot);
-  const line = working ? "Working…" : livePreview || preview || handleOf(bot);
+  const line = waiting || (working ? "Working…" : livePreview || preview || handleOf(bot));
   const age = at ? shortAge(at, now) : "";
   const attention = attentionFor(bot);
   const entries = botMenuEntries(bot);
@@ -64580,7 +64747,7 @@ function BotRow({ bot, selected, working, livePreview, now, hidden = false }) {
               hidden ? /* @__PURE__ */ jsx31("span", { className: "gbo-row-flag", title: "Hidden from the roster", children: /* @__PURE__ */ jsx31(IconEyeOff, {}) }) : null,
               attention ? /* @__PURE__ */ jsx31("span", { className: "gbo-attn", role: "img", "aria-label": "needs attention", title: botAttentionHint(attention.reason), children: /* @__PURE__ */ jsx31(IconWarn, {}) }) : null
             ] }),
-            /* @__PURE__ */ jsx31("span", { className: `bot-row__preview gbo-row-preview${working ? " is-working" : ""}`, children: line })
+            /* @__PURE__ */ jsx31("span", { className: `bot-row__preview gbo-row-preview${waiting ? " is-waiting" : working ? " is-working" : ""}`, children: line })
           ] }),
           /* @__PURE__ */ jsx31(UnreadDot, { bot })
         ]
@@ -64711,6 +64878,7 @@ function RosterPane() {
   useStore(roster2.metaWrites);
   useStore(roster2.gatewayMeta);
   useStore(roster2.attention);
+  const waitingRows = useStore(roster2.waiting);
   const pins = useStore(app.pinnedBots);
   const ownSections = useStore(app.sections);
   const sectionEdit = useStore(roster2.sectionEdit);
@@ -64758,6 +64926,8 @@ function RosterPane() {
     return "";
   })();
   const chatKey = chat ? rowKey(chat.bot) : "";
+  const openWaiting = chat ? waitingText(openChatWaitingKind(chat)) : "";
+  const rowWaiting = (key) => key === chatKey ? openWaiting : waitingRows[key] ? WAITING_UNKNOWN_TEXT : "";
   const row = (bot, hidden = false) => {
     const key = rowKey(bot);
     return /* @__PURE__ */ jsx31(
@@ -64768,7 +64938,8 @@ function RosterPane() {
         hidden,
         selected: key === selectedKey,
         working: key === workingKey,
-        livePreview: key === chatKey ? livePreview : ""
+        livePreview: key === chatKey ? livePreview : "",
+        waiting: rowWaiting(key)
       },
       `${hidden ? "hidden:" : ""}${key}`
     );

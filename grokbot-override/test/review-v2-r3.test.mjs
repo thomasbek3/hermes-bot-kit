@@ -403,7 +403,8 @@ const CALL_SITES = [
   ['ui/app.ts', 'looksUnsupported', 1, 'read-only: room list shows none'],
   ['ui/Screen.tsx', 'looksUnsupported', 1, 'read-only: screen tab shows unavailable'],
   ['core/approvalMode.js', 'isUnknownConfigKey', 1, 'read-only: the approval-mode row hides'],
-  ['core/approvalMode.js', 'looksUnsupported', 1, 'read-only: the approval-mode row hides']
+  ['core/approvalMode.js', 'looksUnsupported', 1, 'read-only: the approval-mode row hides'],
+  ['core/waiting.js', 'looksUnsupported', 1, 'read-only: the waiting pass stops asking that connection; no row says waiting']
 ]
 
 function sources(dir, out = []) {

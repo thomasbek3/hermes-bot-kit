@@ -55,6 +55,9 @@ export const ROSTER_CSS = /* css */ `
   background: var(--gbo-ring); color: #fff; font: 600 10px/15px var(--gbo-font);
 }
 .gbo-attn { width: 14px; height: 14px; flex: none; color: var(--gbo-warning); }
+/* A bot blocked on the person: "Waiting for …" in place of its last message
+   (one line, cut with an ellipsis like any preview; the amber dot stays). */
+.gbo-row-preview.is-waiting { color: var(--gbo-warning); font-weight: 500; }
 .gbo-row-flag { width: 11px; height: 11px; flex: none; color: var(--gbo-faint-fg); }
 .gbo-hidden-head { border-top: 1px solid var(--gbo-border); margin-top: 6px; }
 .gbo-row.is-hidden { opacity: .6; }

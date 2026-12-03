@@ -9,6 +9,7 @@ import * as React from 'react'
 
 import { botAttentionHint } from '../core/attention.js'
 import { buildSections, displayName, handleOf, previewOf, rowKey, sourceUnreachable } from '../core/roster.js'
+import { openChatWaitingKind, WAITING_UNKNOWN_TEXT, waitingText } from '../core/waiting.js'
 import { pinState, withoutPinned } from '../core/pins.js'
 import { deriveRosterView, unreachableSources } from '../core/rosterView.js'
 import { shortAge } from '../core/time.js'
@@ -53,12 +54,29 @@ function useNow(ms = 30_000) {
   return now
 }
 
-function BotRow({ bot, selected, working, livePreview, now, hidden = false }: { bot: any; selected: boolean; working: boolean; livePreview: string; now: number; hidden?: boolean }) {
+function BotRow({
+  bot,
+  selected,
+  working,
+  livePreview,
+  now,
+  hidden = false,
+  waiting = ''
+}: {
+  bot: any
+  selected: boolean
+  working: boolean
+  livePreview: string
+  now: number
+  hidden?: boolean
+  /** "Waiting for …" when the bot is blocked on the person (core/waiting.js). */
+  waiting?: string
+}) {
   const meta = metaFor(bot)
   const name = displayName(bot, meta)
   const { preview, at } = previewOf(bot)
   const dim = sourceUnreachable(bot)
-  const line = working ? 'Working…' : livePreview || preview || handleOf(bot)
+  const line = waiting || (working ? 'Working…' : livePreview || preview || handleOf(bot))
   const age = at ? shortAge(at, now) : ''
   const attention = attentionFor(bot)
   const entries = botMenuEntries(bot)
@@ -94,7 +112,7 @@ function BotRow({ bot, selected, working, livePreview, now, hidden = false }: { 
                 </span>
               ) : null}
             </span>
-            <span className={`bot-row__preview gbo-row-preview${working ? ' is-working' : ''}`}>{line}</span>
+            <span className={`bot-row__preview gbo-row-preview${waiting ? ' is-waiting' : working ? ' is-working' : ''}`}>{line}</span>
           </span>
           {/* Grok Bot's unread dot: blue, at the row's right edge. */}
           <UnreadDot bot={bot} />
@@ -252,6 +270,7 @@ export function RosterPane() {
   useStore(roster2.metaWrites)
   useStore(roster2.gatewayMeta)
   useStore(roster2.attention)
+  const waitingRows = useStore(roster2.waiting)
   const pins = useStore(app.pinnedBots)
   const ownSections = useStore(app.sections)
   const sectionEdit = useStore(roster2.sectionEdit)
@@ -304,6 +323,9 @@ export function RosterPane() {
     return ''
   })()
   const chatKey = chat ? rowKey(chat.bot) : ''
+  // What the open chat waits on (exact), else what the background pass found.
+  const openWaiting = chat ? waitingText(openChatWaitingKind(chat)) : ''
+  const rowWaiting = (key: string) => (key === chatKey ? openWaiting : waitingRows[key] ? WAITING_UNKNOWN_TEXT : '')
   const row = (bot: any, hidden = false) => {
     const key = rowKey(bot)
     return (
@@ -315,6 +337,7 @@ export function RosterPane() {
         selected={key === selectedKey}
         working={key === workingKey}
         livePreview={key === chatKey ? livePreview : ''}
+        waiting={rowWaiting(key)}
       />
     )
   }
