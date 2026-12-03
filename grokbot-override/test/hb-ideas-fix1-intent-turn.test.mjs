@@ -7,7 +7,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { createChatController } from '../src/core/session.js'
-import { BOT, flush, gateway } from './harness.mjs'
+import { BOT, flush, gateway, liveState } from './harness.mjs'
+
+// The gateway says idle when asked (sendIntent asks before every submit).
+const IDLE = liveState(() => false)
 
 const complete = (gw, payload = { text: 'done' }) => gw.emit({ type: 'message.complete', session_id: 'rt-1', payload })
 const start = gw => gw.emit({ type: 'message.start', session_id: 'rt-1', payload: {} })
@@ -19,7 +22,7 @@ function settledSoon(promise) {
 }
 
 test('ended: resolves true when the intent’s own turn completes, not before', async () => {
-  const gw = gateway({ 'prompt.submit': () => ({ status: 'streaming' }) })
+  const gw = gateway({ ...IDLE, 'prompt.submit': () => ({ status: 'streaming' }) })
   const chat = createChatController(BOT, gw.deps)
   await chat.open()
   const result = await chat.sendIntent('REFRESH')
@@ -35,7 +38,7 @@ test('ended: resolves true when the intent’s own turn completes, not before', 
 })
 
 test('ended: a failed turn (new error item) resolves false', async () => {
-  const gw = gateway({ 'prompt.submit': () => ({ status: 'streaming' }) })
+  const gw = gateway({ ...IDLE, 'prompt.submit': () => ({ status: 'streaming' }) })
   const chat = createChatController(BOT, gw.deps)
   await chat.open()
   const result = await chat.sendIntent('REFRESH')
@@ -49,7 +52,7 @@ test('ended: a failed turn (new error item) resolves false', async () => {
 test('regression: a legacy `queued` receipt (a turn started first) follows the turn AFTER the running one', async () => {
   // Another client's turn started between our idle check and the gateway: the
   // legacy busy path answers `queued` with no admission echo.
-  const gw = gateway({ 'prompt.submit': () => ({ status: 'queued' }) })
+  const gw = gateway({ ...IDLE, 'prompt.submit': () => ({ status: 'queued' }) })
   const chat = createChatController(BOT, gw.deps)
   await chat.open()
   const result = await chat.sendIntent('REFRESH')
@@ -69,6 +72,7 @@ test('regression: a legacy `queued` receipt (a turn started first) follows the t
 test('ended: a turn that already ended before the receipt arrived still counts', async () => {
   let gwRef = null
   const gw = gateway({
+    ...IDLE,
     'prompt.submit': () => {
       // The whole turn runs while prompt.submit is in flight.
       gwRef.emit({ type: 'message.start', session_id: 'rt-1', payload: {} })
@@ -86,7 +90,7 @@ test('ended: a turn that already ended before the receipt arrived still counts',
 })
 
 test('ended: a closed chat resolves false', async () => {
-  const gw = gateway({ 'prompt.submit': () => ({ status: 'streaming' }) })
+  const gw = gateway({ ...IDLE, 'prompt.submit': () => ({ status: 'streaming' }) })
   const chat = createChatController(BOT, gw.deps)
   await chat.open()
   const result = await chat.sendIntent('REFRESH')

@@ -60,7 +60,11 @@ bot's own session (`src/core/directives.js`, `src/ui/Directives.tsx`): `card.v1`
 session's working directory and re-read every 3 s until final, buttons and widget intents sent back as hidden user
 turns that are never submitted while the bot is busy: Hermes's busy queue merges a text-only prompt into the
 visible one ahead of it, and its interrupt or steer mode stores it as a visible correction, so the intent is held in
-the chat (in order, one per turn) and sent on the idle path, which keeps it hidden; a widget's line says
+the chat (in order, one per turn) and sent on the idle path, which keeps it hidden. It is released only once the
+gateway says the session is idle with nothing queued (`session.active_list` status `idle`, plus a live snapshot with
+no `queued` and not `running`; `message.complete` arrives before Hermes clears `running` and drains its queue), asked
+again after 1 s, doubling to 5 s; a submit refused because the runtime was gone (4001) re-attaches and goes through
+the same checks again, once (`test/hb-ideas-fix2-intent-idle.test.mjs`); a widget's line says
 `Waiting for <bot> to finish…` with Dismiss meanwhile, and a closed chat or 10 minutes of waiting drops it with an
 error (`queued: true` is still sent, so a turn starting at that very moment queues it instead of a correction; idea
 from dantemoon1/hermes-bot, `test/hb-ideas-1-intent-queued.test.mjs`, `test/hb-ideas-1-intent-held.test.mjs`), previews in a frame sandboxed like stock's plus a no-network CSP, a widget intent never sent by itself

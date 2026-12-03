@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { createChatController, INTENT_HOLD_MAX_MS } from '../src/core/session.js'
-import { BOT, flush, gateway } from './harness.mjs'
+import { BOT, flush, gateway, liveState } from './harness.mjs'
 
 /** Hermes's prompt.submit, reduced: idle → a row with the sent display kind;
  *  running → the busy queue, where a text-only prompt merges into the head
@@ -21,6 +21,7 @@ function hermesLikeGateway() {
   let head = null
   const stored = []
   const gw = gateway({
+    ...liveState(() => running, () => Boolean(head)),
     'prompt.submit': params => {
       const kind = params.display_kind === 'hidden' ? 'hidden' : null
       if (!running) {

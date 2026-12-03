@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Grokbot Override: a held widget or card click waits until Hermes is really idle.**
+  The end of a turn reaches the chat before Hermes has finished it and started any
+  message queued behind it, so a click released at that moment could still join a
+  visible message. A held click now goes out only once Hermes says the chat is idle
+  with nothing queued (it asks again after 1 second, then up to every 5 seconds,
+  still within the 10-minute limit). A send refused because the bot's session had
+  closed reconnects and goes through the same checks again instead of going straight
+  out. `src/core/session.js`; test `grokbot-override/test/hb-ideas-fix2-intent-idle.test.mjs`.
+
 - **Grokbot Override: `/btw` answers that arrive early are never lost.** An answer
   that reaches the chat before its question's acknowledgement is kept for up to 60
   seconds; at most 8 are kept and the oldest makes room for the newest. Answers to

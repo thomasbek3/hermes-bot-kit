@@ -11,7 +11,7 @@ import test from 'node:test'
 
 import { INTENT_REFUSED_HIDDEN, INTENT_REFUSED_SYSTEM, intentTextProblem, previewIntentFrom } from '../src/core/directives.js'
 import { createChatController } from '../src/core/session.js'
-import { BOT, gateway } from './harness.mjs'
+import { BOT, gateway, liveState } from './harness.mjs'
 
 test('ordinary text, tabs, line breaks, accents, CJK and emoji pass', () => {
   for (const ok of ['buy eth', 'line one\nline two\tTabbed', 'café naïve Ünïcödé', '日本語のテキスト', 'نص عربي', 'great 👍 ❤️ ☺︎', 'APPROVE c-1a2b', '[status] fine', 'say [system: inside is fine']) {
@@ -62,7 +62,7 @@ test('the preview gate rejects refused text with a refused ack and the reason', 
 })
 
 test('sendIntent (cards and widgets) refuses before anything is sent', async () => {
-  const gw = gateway()
+  const gw = gateway(liveState(() => false)) // the gateway says idle (session.js serverIdle)
   const chat = createChatController(BOT, gw.deps)
   await chat.open()
   assert.deepEqual(await chat.sendIntent('ok​'), { ok: false, error: INTENT_REFUSED_HIDDEN })

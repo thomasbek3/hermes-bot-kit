@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { createChatController } from '../src/core/session.js'
-import { BOT, gateway } from './harness.mjs'
+import { BOT, gateway, liveState } from './harness.mjs'
 
 /** Hermes's busy submit, reduced: running + not queued = a visible correction;
  *  queued = a held row that keeps its display kind. */
@@ -18,6 +18,7 @@ function hermesLikeGateway() {
   let running = false
   const stored = []
   const gw = gateway({
+    ...liveState(() => running),
     'prompt.submit': params => {
       if (!running) {
         running = true

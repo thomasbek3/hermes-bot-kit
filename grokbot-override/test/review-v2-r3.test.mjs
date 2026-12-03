@@ -394,7 +394,7 @@ const CALL_SITES = [
   ['core/session.js', 'slashExecFailure', 1, 'command.dispatch fallback only on refused'],
   ['core/session.js', 'rewindFailure', 1, 'label only ("may still have happened"); never repeated'],
   ['core/session.js', 'isMethodNotServed', 2, 'legacy /undo fallback only before any rewind was served; /btw hidden from the menu once prompt.btw is unknown (read-only UI)'],
-  ['core/session.js', 'looksUnsupported', 3, 'read-only: reconcile via snapshot, answer/connection card says "not available here"'],
+  ['core/session.js', 'looksUnsupported', 4, 'read-only: reconcile via snapshot, a held intent judged by the snapshot (serverIdle), answer/connection card says "not available here"'],
   ['core/session.js', 'isSessionGoneError', 4, 're-attach (read), forget local staging of a reaped runtime, Stop is moot'],
   ['core/create-chat.js', 'titleFailure', 1, 'adopt on conflict; compat kickoff only on refused'],
   ['core/emailDrafts.js', 'isMethodNotServed', 1, 'plugin RPC not served (nothing ran): the same call once through the plugin slash command'],
