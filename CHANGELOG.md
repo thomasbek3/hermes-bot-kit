@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Grokbot Override: `/btw` answers that arrive early are never lost.** An answer
+  that reaches the chat before its question's acknowledgement is kept for up to 60
+  seconds; at most 8 are kept and the oldest makes room for the newest. Answers to
+  side questions whose card was closed are ignored instead of filling that space.
+  `src/core/session.js`; test `grokbot-override/test/hb-ideas-fix2-btw-cache.test.mjs`.
+
 - **Grokbot Override: a widget page that mixes modules and `defer` scripts is not
   inlined.** When a `::preview` page names both a `type="module"` script and a
   classic `defer` script beside it, inlining would change the order they run in, so

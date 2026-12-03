@@ -129,6 +129,12 @@ const WATCH_FIRST_MS = 10_000
 // How long a /btw side question may take before its card says no answer came
 // (the reference app waits the same 3 minutes).
 export const ASIDE_WAIT_MS = 180_000
+/** /btw answers that came before their prompt.btw receipt: at most this many
+ *  are kept (the oldest goes first), each for at most EARLY_ASIDE_TTL_MS. */
+export const EARLY_ASIDE_MAX = 8
+export const EARLY_ASIDE_TTL_MS = 60_000
+/** Task ids of dismissed /btw cards remembered, newest kept. */
+export const DISMISSED_ASIDE_TASKS_MAX = 64
 const WATCH_MAX_MS = 60_000
 // Re-attach after a runtime was found gone: a few tries, then wait for the user.
 const REATTACH_DELAYS_MS = [1_000, 5_000, 30_000]
@@ -1392,8 +1398,13 @@ export function createChatController(bot, deps, options = {}) {
   // ── /btw side questions (never part of the transcript) ─────────────────
   /** task_id -> the aside card's item id, while its answer is awaited. */
   const asides = new Map()
-  /** Answers that arrived before their prompt.btw receipt, by task_id. */
+  /** Answers that arrived before their prompt.btw receipt, by task_id:
+   *  `{ payload, cancel }` in arrival order. Evicted after EARLY_ASIDE_TTL_MS;
+   *  a full cache drops its oldest entry for the newest. */
   const earlyAsides = new Map()
+  /** Task ids of dismissed cards (newest DISMISSED_ASIDE_TASKS_MAX): their
+   *  answers are ignored, never cached. */
+  const dismissedAsideTasks = new Set()
   /** false once this gateway refused prompt.btw as an unknown method. */
   let btwServed = true
   /** Aside card ids the person closed, recorded by card id (a task id may
@@ -1410,12 +1421,38 @@ export function createChatController(bot, deps, options = {}) {
     })
   }
 
+  function forgetAsideTask(task) {
+    dismissedAsideTasks.delete(task)
+    dismissedAsideTasks.add(task)
+    while (dismissedAsideTasks.size > DISMISSED_ASIDE_TASKS_MAX) dismissedAsideTasks.delete(dismissedAsideTasks.values().next().value)
+    takeEarlyAside(task)
+  }
+
+  /** The early answer kept for `task` (removed), or undefined. */
+  function takeEarlyAside(task) {
+    const early = earlyAsides.get(task)
+    if (!early) return undefined
+    earlyAsides.delete(task)
+    early.cancel?.()
+    return early.payload
+  }
+
+  function keepEarlyAside(task, payload) {
+    takeEarlyAside(task)
+    while (earlyAsides.size >= EARLY_ASIDE_MAX) takeEarlyAside(earlyAsides.keys().next().value)
+    const entry = { payload, cancel: null }
+    earlyAsides.set(task, entry)
+    entry.cancel = setTimer(() => {
+      if (earlyAsides.get(task) === entry) earlyAsides.delete(task)
+    }, EARLY_ASIDE_TTL_MS)
+  }
+
   function onAsideAnswer(payload) {
     const task = String(payload?.task_id || '')
-    if (!task) return
+    if (!task || dismissedAsideTasks.has(task)) return
     const id = asides.get(task)
     if (!id) {
-      if (earlyAsides.size < 8) earlyAsides.set(task, payload)
+      keepEarlyAside(task, payload)
       return
     }
     asides.delete(task)
@@ -1439,10 +1476,13 @@ export function createChatController(bot, deps, options = {}) {
       asideItem(id, { running: false, error: 'No side answer was started.' })
       return { ok: true }
     }
-    const early = earlyAsides.get(task)
-    earlyAsides.delete(task)
-    // Closed while prompt.btw was in flight: its answer is not waited for.
-    if (dismissedAsides.has(id)) return { ok: true }
+    const early = takeEarlyAside(task)
+    // Closed while prompt.btw was in flight: its answer is not waited for,
+    // and one that arrives later is ignored.
+    if (dismissedAsides.has(id)) {
+      forgetAsideTask(task)
+      return { ok: true }
+    }
     asides.set(task, id)
     if (early) onAsideAnswer(early)
     else {
@@ -1458,7 +1498,11 @@ export function createChatController(bot, deps, options = {}) {
   /** Close an aside card (it was never in the transcript). */
   function dismissAside(id) {
     dismissedAsides.add(id)
-    for (const [task, item] of asides) if (item === id) asides.delete(task)
+    for (const [task, item] of asides) {
+      if (item !== id) continue
+      asides.delete(task)
+      forgetAsideTask(task)
+    }
     setChat(chat => ({ ...chat, items: chat.items.filter(item => !(item.kind === 'aside' && item.id === id)) }))
   }
 
