@@ -17,7 +17,7 @@ use still exists there:
   agent    agent-plugin registration hooks (texting-style)
 
 Checkout paths it needs: apps/desktop/src, apps/desktop/electron/preload.ts, tui_gateway,
-gateway, hermes_cli/web_routers, hermes_cli/plugins*.py, tools/bot_mode_probe.py.
+gateway, hermes_cli/web_routers, hermes_cli/plugins*.py, tools/bot_mode_probe.py, bots/roster_probe.py (newer Hermes).
 
 What the kit uses is read from the kit's sources, or (--surfaces) from
 scripts/hermes-surfaces.json, the same list written ahead of time by --write-surfaces, so
