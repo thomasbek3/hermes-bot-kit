@@ -43515,16 +43515,28 @@ function createWaitingTracker(deps) {
     }
   };
   function pick(lane, bots) {
-    const waiting = bots.filter((bot) => entries[deps.keyOf(bot)]);
-    const rest = bots.filter((bot) => !entries[deps.keyOf(bot)]);
-    const picked = waiting.slice(0, WAITING_MAX_PER_PASS);
-    if (picked.length < WAITING_MAX_PER_PASS && rest.length) {
-      const start2 = (cursors.get(lane) || 0) % rest.length;
-      const count = Math.min(rest.length, WAITING_MAX_PER_PASS - picked.length);
-      for (let i = 0; i < count; i += 1) picked.push(rest[(start2 + i) % rest.length]);
-      cursors.set(lane, (start2 + count) % rest.length);
-    }
-    return picked;
+    const keys2 = bots.map((bot) => deps.keyOf(bot));
+    const waiting = [];
+    const rest = [];
+    bots.forEach((bot, i) => (entries[keys2[i]] ? waiting : rest).push(i));
+    const cursor = cursors.get(lane) || { waiting: "", rest: "" };
+    const reserved = rest.length ? 1 : 0;
+    const waitingCount = Math.min(waiting.length, WAITING_MAX_PER_PASS - reserved);
+    const restCount = Math.min(rest.length, WAITING_MAX_PER_PASS - waitingCount);
+    const take = (group, last, count) => {
+      if (!count) return [];
+      const lastAt = keys2.indexOf(last);
+      let start2 = lastAt < 0 ? 0 : group.findIndex((i) => i > lastAt);
+      if (start2 < 0) start2 = 0;
+      return Array.from({ length: count }, (_, n) => group[(start2 + n) % group.length]);
+    };
+    const fromWaiting = take(waiting, cursor.waiting, waitingCount);
+    const fromRest = take(rest, cursor.rest, restCount);
+    cursors.set(lane, {
+      waiting: fromWaiting.length ? keys2[fromWaiting[fromWaiting.length - 1]] : cursor.waiting,
+      rest: fromRest.length ? keys2[fromRest[fromRest.length - 1]] : cursor.rest
+    });
+    return [...fromWaiting, ...fromRest].map((i) => bots[i]);
   }
   async function pass(lane, bots, live = () => true) {
     if (unsupported.has(lane)) return true;

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Grokbot Override: the "Waiting for…" scan reaches every bot.** Each background
+  pass still asks about at most 3 bots, but at least one of them is a bot not yet
+  known to be waiting, and both groups take turns, so with three bots already
+  waiting a fourth that starts waiting is still found. `src/core/waiting.js`; test
+  `grokbot-override/test/hb-ideas-fix1-waiting-fair.test.mjs`.
+
 - **Grokbot Override: inlined `defer` scripts still run after the page.** A widget
   page's `<script defer src>` beside it is inlined at the end of `<body>` (in order)
   instead of in its place, so it can reach the page's elements as it did before

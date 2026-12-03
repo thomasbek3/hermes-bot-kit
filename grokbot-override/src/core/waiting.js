@@ -13,8 +13,12 @@
 //    reports such a session as `status: 'waiting'` (tui_gateway/
 //    session_registry.py _session_live_status; gateway/session_active_list.py
 //    _status) but not what it waits for, so those rows read "Waiting for you".
-//    Each pass asks about at most WAITING_MAX_PER_PASS bots, the ones already
-//    waiting first (so an answer given anywhere clears soon), the rest in turn.
+//    Each pass asks about at most WAITING_MAX_PER_PASS bots: at least one slot
+//    goes to bots not known to be waiting (so a bot that starts waiting is
+//    found even while others stay waiting: each is reached within as many
+//    passes as there are such bots), the other slots to the waiting ones (so
+//    an answer given anywhere clears soon); each group takes turns through
+//    its own round-robin cursor.
 //    A gateway that does not serve the method is not asked again.
 // The amber needs-input dot is Hermes's own (SessionStatusDot) and unchanged.
 
@@ -85,6 +89,7 @@ function listedRow(sessions, ids) {
 export function createWaitingTracker(deps) {
   const now = typeof deps.now === 'function' ? deps.now : () => Date.now()
   let entries = {}
+  // lane -> { waiting, rest }: where each group's turn starts next pass.
   const cursors = new Map()
   const unsupported = new Set()
 
@@ -101,19 +106,35 @@ export function createWaitingTracker(deps) {
     }
   }
 
-  /** Which of a lane's bots to ask this pass: the waiting ones first, then
-   *  the others in turn from where the last pass stopped. */
+  /** Which of a lane's bots to ask this pass: up to WAITING_MAX_PER_PASS,
+   *  at least one of them (when there is one) a bot not known to be waiting;
+   *  each group in turn, starting after the bot it last asked (by key, so a
+   *  bot moving between the groups never makes the other one skip). */
   function pick(lane, bots) {
-    const waiting = bots.filter(bot => entries[deps.keyOf(bot)])
-    const rest = bots.filter(bot => !entries[deps.keyOf(bot)])
-    const picked = waiting.slice(0, WAITING_MAX_PER_PASS)
-    if (picked.length < WAITING_MAX_PER_PASS && rest.length) {
-      const start = (cursors.get(lane) || 0) % rest.length
-      const count = Math.min(rest.length, WAITING_MAX_PER_PASS - picked.length)
-      for (let i = 0; i < count; i += 1) picked.push(rest[(start + i) % rest.length])
-      cursors.set(lane, (start + count) % rest.length)
+    const keys = bots.map(bot => deps.keyOf(bot))
+    const waiting = []
+    const rest = []
+    bots.forEach((bot, i) => (entries[keys[i]] ? waiting : rest).push(i))
+    const cursor = cursors.get(lane) || { waiting: '', rest: '' }
+    const reserved = rest.length ? 1 : 0
+    const waitingCount = Math.min(waiting.length, WAITING_MAX_PER_PASS - reserved)
+    const restCount = Math.min(rest.length, WAITING_MAX_PER_PASS - waitingCount)
+    /** `count` of a group's positions, starting after the one keyed `last`
+     *  in the lane's order (from the top when it is gone). */
+    const take = (group, last, count) => {
+      if (!count) return []
+      const lastAt = keys.indexOf(last)
+      let start = lastAt < 0 ? 0 : group.findIndex(i => i > lastAt)
+      if (start < 0) start = 0
+      return Array.from({ length: count }, (_, n) => group[(start + n) % group.length])
     }
-    return picked
+    const fromWaiting = take(waiting, cursor.waiting, waitingCount)
+    const fromRest = take(rest, cursor.rest, restCount)
+    cursors.set(lane, {
+      waiting: fromWaiting.length ? keys[fromWaiting[fromWaiting.length - 1]] : cursor.waiting,
+      rest: fromRest.length ? keys[fromRest[fromRest.length - 1]] : cursor.rest
+    })
+    return [...fromWaiting, ...fromRest].map(i => bots[i])
   }
 
   async function pass(lane, bots, live = () => true) {

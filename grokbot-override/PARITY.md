@@ -313,8 +313,10 @@ across polls, so a slow connection never holds another one's):
   "refresh the open chat") marks that pass due once instead of reading directly; unread marks and toasts are still
   kept while the window is hidden.
 - **"Waiting for…" is one pass per connection too** (`core/waiting.js`, poll type `waiting`, every 45 s, backed off and
-  paused like the others): a read-only `session.active_list` on the bot's own route, at most 3 bots per pass (bots already
-  marked waiting first, then the rest in turn); one answer that lists other bots' Bot Chats settles them as well. The open
+  paused like the others): a read-only `session.active_list` on the bot's own route, at most 3 bots per pass, at least one of
+  them a bot not marked waiting (so a bot that starts waiting is found even while three others wait), the other slots
+  for bots already marked waiting; each group takes turns from after the bot it last asked
+  (`test/hb-ideas-fix1-waiting-fair.test.mjs`); one answer that lists other bots' Bot Chats settles them as well. The open
   chat's bot is never asked (its own state says). A gateway that does not serve the method is not asked again.
 - **Backoff and deadline.** Per connection and poll type the interval doubles after a run that failed or took more
   than 2 s (cap 5 min) and resets after a fast success. A roster read counts as failed when its union roster failed
