@@ -22,7 +22,7 @@ import {
   workspaceRelPath
 } from '../src/core/directives.js'
 import { createChatController } from '../src/core/session.js'
-import { BOT, gateway } from './harness.mjs'
+import { BOT, gateway, liveState } from './harness.mjs'
 import { bootPlugin, READY, waitFor } from './loader-boot.mjs'
 
 const CARD = {
@@ -101,7 +101,7 @@ test('preview frame: prelude first, script before </body>, token-gated size and 
 })
 
 test('a card button or widget intent is a hidden turn: display_kind hidden, no bubble', async () => {
-  const gw = gateway()
+  const gw = gateway(liveState(() => false)) // the gateway says idle (session.js serverIdle)
   const chat = createChatController(BOT, gw.deps)
   await chat.open()
   const before = chat.get().chat.items.length

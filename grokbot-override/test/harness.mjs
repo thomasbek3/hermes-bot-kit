@@ -158,3 +158,14 @@ export function pooledGateway({ retainGate = null, retainFails = false, handlers
     }
   }
 }
+
+/** `session.active_list` and `session.resume` answered from a fake gateway's
+ *  own state, the way Hermes reports it: `status` `working` while a turn runs
+ *  (else `idle`), and the live snapshot's `running` and `queued` (a prompt
+ *  waiting for the drain). Spread into gateway() handlers. */
+export function liveState(running, queued = () => false) {
+  return {
+    'session.active_list': params => ({ sessions: params?.current_session_id ? [{ id: params.current_session_id, status: running() ? 'working' : 'idle' }] : [] }),
+    'session.resume': () => ({ session_id: 'rt-1', message_count: 3, messages: [], running: running(), ...(queued() ? { queued: { user: 'queued' } } : {}) })
+  }
+}

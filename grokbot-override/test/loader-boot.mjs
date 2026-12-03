@@ -89,7 +89,10 @@ export function fakeSdk(React, calls, answers = {}, { primitives = false, rows =
       case 'approval.pending':
         return { approvals: [] }
       case 'session.active_list':
-        return { sessions: [] }
+        // The asked-for runtime is idle, as the default session.resume says
+        // (a held widget/card intent is released only on this, session.js
+        // serverIdle). Tests with a running turn answer it themselves.
+        return { sessions: params?.current_session_id ? [{ id: params.current_session_id, status: 'idle' }] : [] }
       default:
         return {}
     }

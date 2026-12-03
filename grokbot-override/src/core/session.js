@@ -63,6 +63,7 @@
 import { canonicalIds, findCanonicalChat, openedSessionId } from './canonical.js'
 import { createCanonicalChat } from './create-chat.js'
 import { draftOwnerKey } from './drafts.js'
+import { intentTextProblem } from './directives.js'
 import {
   confirmedSends,
   historyToItems,
@@ -103,7 +104,7 @@ import {
   userTurnFromEnd
 } from './rewind.js'
 import { clarifyOpenPages, clarifySettledItem, keepCardProgress, clarifyTextAnswer, VALUE_KINDS, valueResult } from './prompts.js'
-import { COMPRESS_TIMEOUT_MS, HELP_TEXT, parseCommandDispatch, parseSlash, renderRpcResult, slashSurface } from './slash.js'
+import { asideAnswer, COMPRESS_TIMEOUT_MS, HELP_TEXT, parseCommandDispatch, parseSlash, renderRpcResult, slashSurface, withoutBtw } from './slash.js'
 import {
   APPROVAL_RESPOND_TIMEOUT_MS,
   cancelApprovals,
@@ -125,6 +126,15 @@ const APPROVAL_POLL_MS = 2_000
 export const IDLE_REFRESH_MS = 15_000
 // Busy watchdog: first check after this much silence, doubling to the max.
 const WATCH_FIRST_MS = 10_000
+// How long a /btw side question may take before its card says no answer came
+// (the reference app waits the same 3 minutes).
+export const ASIDE_WAIT_MS = 180_000
+/** /btw answers that came before their prompt.btw receipt: at most this many
+ *  are kept (the oldest goes first), each for at most EARLY_ASIDE_TTL_MS. */
+export const EARLY_ASIDE_MAX = 8
+export const EARLY_ASIDE_TTL_MS = 60_000
+/** Task ids of dismissed /btw cards remembered, newest kept. */
+export const DISMISSED_ASIDE_TASKS_MAX = 64
 const WATCH_MAX_MS = 60_000
 // Re-attach after a runtime was found gone: a few tries, then wait for the user.
 const REATTACH_DELAYS_MS = [1_000, 5_000, 30_000]
@@ -170,6 +180,13 @@ const RETIRE_MAX_MS = 30 * 60_000
 const DELIVERY_CHECK_MS = 4_000
 const DELIVERY_CHECK_TRIES = 3
 const EVENT_BUFFER_MAX = 512
+// A card or widget intent waits at most this long for a busy bot (sendIntent).
+export const INTENT_HOLD_MAX_MS = 10 * 60_000
+/** A held intent whose chat looks idle asks the gateway again after this
+ *  long, doubling up to INTENT_IDLE_RECHECK_MAX_MS, until the gateway says
+ *  the session is idle with nothing queued (sendIntent). */
+export const INTENT_IDLE_RECHECK_MS = 1000
+export const INTENT_IDLE_RECHECK_MAX_MS = 5000
 
 // Every error verdict comes from core/outcomes.js (review override-v2-r3).
 export { isSessionGoneError, submitDelivery }
@@ -220,6 +237,8 @@ export function seedFromState(state) {
 function seedItems(seed) {
   return seed.rows.length ? rowsToItems(seed.rows) : seed.items
 }
+
+const errorItems = items => (Array.isArray(items) ? items.reduce((n, item) => n + (item?.kind === 'error' ? 1 : 0), 0) : 0)
 
 export function createChatController(bot, deps, options = {}) {
   const attachOnOpen = options.attachOnOpen !== false
@@ -339,6 +358,24 @@ export function createChatController(bot, deps, options = {}) {
   const staged = new Map()
   // Attachment ids a send in flight is staging or submitting right now.
   const inFlightFiles = new Map()
+  // Card and widget intents waiting until the bot is idle (sendIntent), in
+  // order; one is submitted at a time.
+  const heldIntents = []
+  let intentInFlight = null
+  let intentPumpQueued = false
+  // The next gateway idle check for a held intent (sendIntent): its timer and
+  // the delay after it.
+  let idleRecheckCancel = null
+  let idleRecheckDelay = INTENT_IDLE_RECHECK_MS
+  // Turn ends this controller saw (busy -> idle), counted; the newest few
+  // kept with their verdict (no new error item), runtime and the identity the
+  // completion carried (turnIdentity). An intent follows the end of the turn
+  // its own receipt names (intentTurnKey), never a count of ends.
+  let turnEnds = 0
+  const recentEnds = []
+  const turnWaits = new Set()
+  // Told of every turn end (sendIntent `onTurnEnd`).
+  const turnEndListeners = new Set()
 
   const emit = () => {
     for (const listener of [...listeners]) {
@@ -353,6 +390,7 @@ export function createChatController(bot, deps, options = {}) {
     if (disposed) return
     state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) }
     emit()
+    if (heldIntents.length) queueIntentPump()
   }
   const setChat = update => set(s => ({ chat: update(s.chat) }))
   const route = (() => {
@@ -395,13 +433,16 @@ export function createChatController(bot, deps, options = {}) {
       return
     }
     if (!admitSeq(event)) return
+    if (type === 'btw.complete') return onAsideAnswer(event?.payload)
     eventCount += 1
     if (typeof type === 'string' && type.startsWith('approval.')) approvalEpoch += 1
     if (TURN_EVENTS.has(type)) turnSeq += 1
     if (TEXT_EVENTS.has(type)) textSeq += 1
     const wasBusy = state.chat.busy
+    const errorsBefore = errorItems(state.chat.items)
     setChat(chat => applyEvent(chat, event, now()))
     if (!wasBusy && state.chat.busy) onTurnStarted()
+    if (wasBusy && !state.chat.busy) noteTurnEnd(errorItems(state.chat.items) <= errorsBefore, type === 'message.complete' ? turnIdentity(event?.payload) : null)
     if (wasBusy && !state.chat.busy) onTurnSettled()
     // A folder or site request between turns: keep reading the queue until it is settled.
     else if (!state.chat.busy && type === 'approval.request') startApprovalPoll()
@@ -426,6 +467,7 @@ export function createChatController(bot, deps, options = {}) {
 
   /** Forget the runtime (and everything tied to it). */
   function dropRuntime(patch = {}) {
+    failTurnWaits()
     lastSeq = 0
     seqEpoch = ''
     approvalEpoch += 1
@@ -446,6 +488,9 @@ export function createChatController(bot, deps, options = {}) {
   function settleTurn(reason) {
     stopApprovalPoll()
     stopWatch()
+    // A turn the gateway says ended (no events reached us) counts as done;
+    // a lost session's turn as failed.
+    if (state.chat.busy) noteTurnEnd(reason === 'turn ended')
     turnSeq += 1
     setChat(chat => {
       const done = finishTurn(chat)
@@ -577,7 +622,7 @@ export function createChatController(bot, deps, options = {}) {
   /** Items a history rebuild keeps: anything live while a turn runs; when
    *  idle only what was never stored (an unsent bubble, a waiting card, a
    *  settled choice card). */
-  const keepLocal = item => item.failed || item.kind === 'command' || item.kind === 'clarify' || (item.kind === 'approval' && item.status === 'pending')
+  const keepLocal = item => item.failed || item.kind === 'command' || item.kind === 'aside' || item.kind === 'clarify' || (item.kind === 'approval' && item.status === 'pending')
   const keepLive = item => !isPersistedItem(item)
 
   /** A sent (pending or accepted) user bubble whose stored copy is not in
@@ -1362,6 +1407,117 @@ export function createChatController(bot, deps, options = {}) {
     }
   }
 
+  // ── /btw side questions (never part of the transcript) ─────────────────
+  /** task_id -> the aside card's item id, while its answer is awaited. */
+  const asides = new Map()
+  /** Answers that arrived before their prompt.btw receipt, by task_id:
+   *  `{ payload, cancel }` in arrival order. Evicted after EARLY_ASIDE_TTL_MS;
+   *  a full cache drops its oldest entry for the newest. */
+  const earlyAsides = new Map()
+  /** Task ids of dismissed cards (newest DISMISSED_ASIDE_TASKS_MAX): their
+   *  answers are ignored, never cached. */
+  const dismissedAsideTasks = new Set()
+  /** false once this gateway refused prompt.btw as an unknown method. */
+  let btwServed = true
+  /** Aside card ids the person closed, recorded by card id (a task id may
+   *  not exist yet): a later receipt, error, answer or timeout for one of
+   *  them is ignored, so a dismissed card never comes back. */
+  const dismissedAsides = new Set()
+
+  function asideItem(id, patch) {
+    if (dismissedAsides.has(id)) return
+    setChat(chat => {
+      const exists = chat.items.some(item => item.id === id)
+      const items = exists ? chat.items.map(item => (item.id === id ? { ...item, ...patch } : item)) : [...chat.items, { kind: 'aside', id, at: now(), ...patch }]
+      return { ...chat, items }
+    })
+  }
+
+  function forgetAsideTask(task) {
+    dismissedAsideTasks.delete(task)
+    dismissedAsideTasks.add(task)
+    while (dismissedAsideTasks.size > DISMISSED_ASIDE_TASKS_MAX) dismissedAsideTasks.delete(dismissedAsideTasks.values().next().value)
+    takeEarlyAside(task)
+  }
+
+  /** The early answer kept for `task` (removed), or undefined. */
+  function takeEarlyAside(task) {
+    const early = earlyAsides.get(task)
+    if (!early) return undefined
+    earlyAsides.delete(task)
+    early.cancel?.()
+    return early.payload
+  }
+
+  function keepEarlyAside(task, payload) {
+    takeEarlyAside(task)
+    while (earlyAsides.size >= EARLY_ASIDE_MAX) takeEarlyAside(earlyAsides.keys().next().value)
+    const entry = { payload, cancel: null }
+    earlyAsides.set(task, entry)
+    entry.cancel = setTimer(() => {
+      if (earlyAsides.get(task) === entry) earlyAsides.delete(task)
+    }, EARLY_ASIDE_TTL_MS)
+  }
+
+  function onAsideAnswer(payload) {
+    const task = String(payload?.task_id || '')
+    if (!task || dismissedAsideTasks.has(task)) return
+    const id = asides.get(task)
+    if (!id) {
+      keepEarlyAside(task, payload)
+      return
+    }
+    asides.delete(task)
+    const { text, error } = asideAnswer(payload)
+    asideItem(id, { running: false, text, error })
+  }
+
+  async function askAside(id, question) {
+    asideItem(id, { question, text: '', error: '', running: true })
+    let res
+    try {
+      res = await withRuntime(runtimeId => deps.requestForBot(bot, 'prompt.btw', { session_id: runtimeId, text: question }))
+    } catch (error) {
+      const unserved = isMethodNotServed(error)
+      if (unserved) btwServed = false
+      asideItem(id, { running: false, error: unserved ? 'This bot’s Hermes cannot answer side questions.' : String(error?.message || error) })
+      return { ok: true }
+    }
+    const task = String(res?.task_id || '')
+    if (!task) {
+      asideItem(id, { running: false, error: 'No side answer was started.' })
+      return { ok: true }
+    }
+    const early = takeEarlyAside(task)
+    // Closed while prompt.btw was in flight: its answer is not waited for,
+    // and one that arrives later is ignored.
+    if (dismissedAsides.has(id)) {
+      forgetAsideTask(task)
+      return { ok: true }
+    }
+    asides.set(task, id)
+    if (early) onAsideAnswer(early)
+    else {
+      setTimer(() => {
+        if (asides.get(task) !== id) return
+        asides.delete(task)
+        asideItem(id, { running: false, error: 'No answer came back.' })
+      }, ASIDE_WAIT_MS)
+    }
+    return { ok: true }
+  }
+
+  /** Close an aside card (it was never in the transcript). */
+  function dismissAside(id) {
+    dismissedAsides.add(id)
+    for (const [task, item] of asides) {
+      if (item !== id) continue
+      asides.delete(task)
+      forgetAsideTask(task)
+    }
+    setChat(chat => ({ ...chat, items: chat.items.filter(item => !(item.kind === 'aside' && item.id === id)) }))
+  }
+
   function commandItem(id, patch) {
     setChat(chat => {
       const exists = chat.items.some(item => item.id === id)
@@ -1444,6 +1600,15 @@ export function createChatController(bot, deps, options = {}) {
         case 'help':
           show(HELP_TEXT)
           return { ok: true }
+        case 'btw': {
+          if (!parsed.arg) {
+            show('Usage: /btw <question>')
+            return { ok: true }
+          }
+          // The command card becomes the aside card (same id, same place).
+          setChat(chat => ({ ...chat, items: chat.items.map(item => (item.id === id ? { kind: 'aside', id, at: item.at } : item)) }))
+          return await askAside(id, parsed.arg)
+        }
         case 'title':
           show('This chat keeps its name: “Bot Chat” is how Hermes finds a bot’s one forever-chat, so it cannot be renamed.')
           return { ok: true }
@@ -1593,7 +1758,8 @@ export function createChatController(bot, deps, options = {}) {
     try {
       const params = state.runtimeId ? { text, session_id: state.runtimeId } : { text, profile: String(bot?.name || 'default') }
       const res = await deps.requestForBot(bot, 'complete.slash', params)
-      return { items: Array.isArray(res?.items) ? res.items : [], replaceFrom: Number.isFinite(res?.replace_from) ? res.replace_from : 0 }
+      const items = Array.isArray(res?.items) ? res.items : []
+      return { items: btwServed ? items : withoutBtw(items), replaceFrom: Number.isFinite(res?.replace_from) ? res.replace_from : 0 }
     } catch {
       return { items: [], replaceFrom: 0 }
     }
@@ -2176,6 +2342,7 @@ export function createChatController(bot, deps, options = {}) {
       holdFiles(files, -1)
       sendsInFlight -= 1
       maybeFinishRetire()
+      if (heldIntents.length) queueIntentPump()
     }
   }
 
@@ -2208,36 +2375,348 @@ export function createChatController(bot, deps, options = {}) {
   /** A card button or a preview widget speaking (Cards 7): a user turn the
    *  gateway stores as `display_kind: 'hidden'`, so no bubble is drawn and
    *  the card or widget updating is the visible answer (stock submit.ts).
-   *  Up to 500 characters; never retried by itself. Resolves { ok, error }. */
-  async function sendIntent(text) {
+   *
+   *  Never submitted while the bot is busy. Hermes's legacy busy queue merges
+   *  text-only prompts into one envelope that keeps the FIRST prompt's display
+   *  kind (tui_gateway/session_auto_continue.py `_enqueue_prompt` merge,
+   *  `_persist_queued_user_row` rewrites that row's text), so a hidden intent
+   *  queued behind a visible prompt became part of a visible user bubble; and
+   *  without `queued` a busy bot's interrupt/steer mode records it as a visible
+   *  correction (`_ac_try_correction` → `_record_inflight_correction`). So the
+   *  intent is held here, in order, until the chat is idle with nothing of ours
+   *  in flight AND the gateway says the session is idle with nothing queued
+   *  (serverIdle: `message.complete` is emitted before Hermes clears `running`
+   *  and drains its queue, tui_gateway/prompt_turn.py run_body), then
+   *  submitted on the idle path, which keeps `display_kind`
+   *  (tui_gateway/methods_prompt.py `prompt.submit`: `queued` is only read by
+   *  `_handle_busy_submit`; an idle session goes straight to
+   *  `_claim_submit_turn` / `_persist_session_row_for_submit(..., display_kind)`).
+   *  `queued: true` is still sent (idea from dantemoon1/hermes-bot, MIT): if a
+   *  turn starts between our idle check and the gateway receiving it, the busy
+   *  path then queues it as its own envelope instead of a visible correction.
+   *  The busy state is checked again right before the submit (after attach and
+   *  the gateway check); a bot that became busy meanwhile puts the intent back
+   *  on hold. A runtime refused as gone (4001: nothing ran) is re-attached and
+   *  the intent goes through the same checks again, at most once. A session-
+   *  authority gateway admits each prompt as its own row with its own display
+   *  kind (gateway/session_authority.py `_submit`, pending rows' `display_kind`),
+   *  so nothing is merged there.
+   *
+   *  `hooks.onHeld(cancel)`: called once when the intent has to wait; `cancel()`
+   *  drops it (Dismiss). A closed chat or INTENT_HOLD_MAX_MS of waiting drops it
+   *  too. `hooks.onDispatch()`: called once, right before the submit (from
+   *  then on it can no longer be dismissed). Up to 500 characters; never
+   *  retried by itself. Resolves `{ ok, status, error, ended, onTurnEnd }`;
+   *  `ended` (when ok, and only when the receipt names the turn:
+   *  intentTurnKey) resolves true when that turn ends without a new error
+   *  item, false when it fails or its runtime is lost, 'unknown' when an end
+   *  that names no turn comes first. `onTurnEnd(listener)` reports every turn
+   *  end on this chat (returns the unsubscribe). */
+  async function sendIntent(text, hooks = {}) {
     const clean = String(text || '').trim()
     if (!clean) return { ok: false, error: 'Nothing to send' }
     if (clean.length > 500) return { ok: false, error: 'Too long' }
+    const problem = intentTextProblem(clean)
+    if (problem) return { ok: false, error: problem }
     if (!state.storedId || disposed) return { ok: false, error: 'This chat is closed' }
-    const payload = { submissionId: newSubmissionId(), legacy: false, params: null, extra: { display_kind: 'hidden' } }
-    const mark = () => undefined
-    const busyAtSubmit = state.chat.busy
+    return new Promise(resolve => {
+      // An absolute deadline: a hold that expires while a submit is in flight
+      // (e.g. refused with 4001 and re-held) is still enforced afterwards.
+      const entry = { text: clean, hooks: hooks || {}, resolve, held: false, cancelHold: null, deadline: now() + INTENT_HOLD_MAX_MS }
+      heldIntents.push(entry)
+      pumpIntents()
+    })
+  }
+
+  const intentBlocked = () => state.chat.busy || Boolean(intentInFlight) || sendsInFlight > 0
+
+  function queueIntentPump() {
+    if (intentPumpQueued) return
+    intentPumpQueued = true
+    Promise.resolve().then(() => {
+      intentPumpQueued = false
+      pumpIntents()
+    })
+  }
+
+  /** Settle a held intent (dropped, cancelled or closed). */
+  function dropIntent(entry, result) {
+    const at = heldIntents.indexOf(entry)
+    if (at >= 0) heldIntents.splice(at, 1)
+    entry.cancelHold?.()
+    entry.cancelHold = null
+    entry.resolve(result)
+  }
+
+  const INTENT_EXPIRED = { ok: false, error: 'the bot was still busy after 10 minutes' }
+
+  /** Whether the entry's 10-minute hold is over (then it is dropped). */
+  function intentExpired(entry) {
+    if (now() < entry.deadline) return false
+    dropIntent(entry, INTENT_EXPIRED)
+    return true
+  }
+
+  function holdIntent(entry) {
+    if (intentExpired(entry)) return
+    // (Re-)arm the timer for what is left of the deadline: a timer that fired
+    // while the entry was in flight found nothing held and is gone.
+    if (!entry.cancelHold) {
+      entry.cancelHold = setTimer(function intentHoldExpired() {
+        entry.cancelHold = null
+        if (heldIntents.includes(entry)) dropIntent(entry, INTENT_EXPIRED)
+      }, Math.max(0, entry.deadline - now()))
+    }
+    if (entry.held) return
+    entry.held = true
+    // Once its dispatch began the widget offers no Dismiss (it says Sending…).
+    if (entry.dispatched) return
     try {
-      let runtimeId = await attach()
+      entry.hooks.onHeld?.(() => {
+        if (heldIntents.includes(entry)) dropIntent(entry, { ok: false, error: 'Dismissed', dismissed: true })
+      })
+    } catch {
+      /* a broken hook never blocks the queue */
+    }
+  }
+
+  /** Ask the gateway again later (the chat looks idle, the gateway did not
+   *  confirm it yet): 1 s, doubling to 5 s, while anything is held. */
+  function scheduleIdleRecheck() {
+    if (idleRecheckCancel || disposed || !heldIntents.length) return
+    const delay = idleRecheckDelay
+    idleRecheckDelay = Math.min(idleRecheckDelay * 2, INTENT_IDLE_RECHECK_MAX_MS)
+    idleRecheckCancel = setTimer(function intentIdleRecheck() {
+      idleRecheckCancel = null
+      pumpIntents()
+    }, delay)
+  }
+
+  /** A turn ended or started: the next gateway check is immediate again. */
+  function resetIdleRecheck() {
+    idleRecheckCancel?.()
+    idleRecheckCancel = null
+    idleRecheckDelay = INTENT_IDLE_RECHECK_MS
+  }
+
+  function pumpIntents() {
+    if (disposed) {
+      for (const entry of [...heldIntents]) dropIntent(entry, { ok: false, error: 'This chat is closed' })
+      return
+    }
+    if (!heldIntents.length) return resetIdleRecheck()
+    if (intentBlocked()) {
+      // The one being submitted right now is not waiting.
+      for (const entry of heldIntents) if (entry !== intentInFlight) holdIntent(entry)
+      return
+    }
+    // Waiting for the gateway to say it is idle: the timer asks next.
+    if (idleRecheckCancel) return
+    const entry = heldIntents[0]
+    intentInFlight = entry
+    void submitIntent(entry).finally(() => {
+      intentInFlight = null
+      if (heldIntents.length) queueIntentPump()
+    })
+  }
+
+  /** Whether the gateway says this runtime is idle with nothing queued, the
+   *  only signal a held intent is released on (never `chat.busy` alone).
+   *  `session.active_list` status must be `idle`: on a session authority that
+   *  already means no admission is queued (gateway/session_active_list.py
+   *  `_status`: `starting` while a row is `queued`); on the legacy gateway it
+   *  means `running` is clear and no server request is open
+   *  (tui_gateway/session_registry.py `_session_live_status`), but a queued
+   *  prompt the drain has not claimed yet does not show there, so the live
+   *  snapshot is read too and must have no `queued` and not be `running`
+   *  (`_live_session_payload`). A gateway without `session.active_list` is
+   *  judged by that snapshot alone. Any failure or other answer: not idle. */
+  async function serverIdle(runtimeId) {
+    try {
+      const res = await deps.requestForBot(bot, 'session.active_list', { profile: String(bot?.name || 'default'), current_session_id: runtimeId })
+      if (!Array.isArray(res?.sessions)) return false
+      const item = res.sessions.find(entry => String(entry?.id || '') === runtimeId)
+      // Not listed: the runtime may be gone (gateway restart or reap). The
+      // live snapshot below then names a new runtime, which the reconcile
+      // adopts; the intent is re-checked on it. Never "busy" forever.
+      if (item && String(item.status || '') !== 'idle') return false
+    } catch (error) {
+      if (!looksUnsupported(error)) return false
+    }
+    if (disposed || runtimeId !== state.runtimeId) return false
+    let snap
+    try {
+      snap = await deps.requestForBot(bot, 'session.resume', resumeParams(false), { timeoutMs: RESUME_TIMEOUT_MS })
+    } catch {
+      return false
+    }
+    if (disposed || runtimeId !== state.runtimeId) return false
+    if (String(snap?.session_id || '') !== runtimeId) {
+      // A new runtime: the reconcile adopts it; the intent waits for it.
+      void reconcile({ snapshot: true })
+      return false
+    }
+    if (snap?.running || snap?.info?.running || snap?.queued) return false
+    return !snap?.status || String(snap.status) === 'idle'
+  }
+
+  async function submitIntent(entry) {
+    entry.payload = entry.payload || { submissionId: newSubmissionId(), legacy: false, params: null, extra: { display_kind: 'hidden', queued: true } }
+    const payload = entry.payload
+    const mark = () => undefined
+    const stillHeld = () => heldIntents.includes(entry)
+    const busyHere = () => state.chat.busy || sendsInFlight > 0
+    try {
+      const runtimeId = await attach()
+      // A bot that became busy (or a chat that closed) while attaching keeps
+      // the intent on hold; one dismissed or dropped meanwhile is gone.
+      if (disposed || !stillHeld()) return
+      if (busyHere()) return holdIntent(entry)
+      const idle = await serverIdle(runtimeId)
+      if (disposed || !stillHeld()) return
+      if (busyHere()) return holdIntent(entry)
+      if (!idle || runtimeId !== state.runtimeId) {
+        holdIntent(entry)
+        return scheduleIdleRecheck()
+      }
+      // The last point before the gateway sees it (never past its deadline).
+      if (intentExpired(entry)) return
+      heldIntents.splice(heldIntents.indexOf(entry), 1)
+      if (!entry.dispatched) {
+        entry.dispatched = true
+        try {
+          entry.hooks.onDispatch?.()
+        } catch {
+          /* a broken hook never blocks the send */
+        }
+      }
+      const endsBefore = turnEnds
       let receipt
       try {
-        receipt = await submitOnce(runtimeId, clean, [], mark, payload)
+        receipt = await submitOnce(runtimeId, entry.text, [], mark, payload)
       } catch (error) {
-        if (!isRuntimeNotFoundRefusal(error)) throw error
+        if (!isRuntimeNotFoundRefusal(error) || entry.reattached) throw error
+        // Nothing ran (the runtime was reaped): re-attach and go through the
+        // same checks (busy, gateway idle, Dismiss/close, the 10-minute hold).
+        entry.reattached = true
         dropRuntime()
-        runtimeId = await attach()
-        receipt = await submitOnce(runtimeId, clean, [], mark, payload)
+        if (disposed) throw new Error('This chat is closed')
+        heldIntents.unshift(entry)
+        return
       }
+      entry.cancelHold?.()
+      entry.cancelHold = null
+      idleRecheckDelay = INTENT_IDLE_RECHECK_MS
       const status = String(receipt?.status || '')
-      const startsNow = status === 'queued' && !busyAtSubmit && Boolean(receipt?.submission_id || receipt?.admission_id)
-      if (status === 'streaming' || status === 'started' || !status || startsNow) {
+      const canonical = Boolean(receipt?.submission_id || receipt?.admission_id) && !receipt?.legacyAccepted
+      // A legacy `queued` (no admission echo) went through the busy queue: a
+      // turn started after our idle check, ours runs after it.
+      const startsNow = status === 'streaming' || status === 'started' || !status || (status === 'queued' && canonical)
+      if (startsNow && !state.chat.busy && turnEnds === endsBefore) {
         set(s => ({ chat: { ...s.chat, busy: true } }))
         onTurnStarted()
       }
-      return { ok: true, status }
+      const key = intentTurnKey(receipt, payload, canonical)
+      const ended = status === 'terminal' || status === 'unknown'
+        ? Promise.resolve(status === 'terminal')
+        : key
+          ? turnEndWait(runtimeId, endsBefore, key)
+          : null
+      entry.resolve({ ok: true, status, ...(ended ? { ended } : {}), onTurnEnd })
     } catch (error) {
-      return { ok: false, error: String(error?.message || error) }
+      dropIntent(entry, { ok: false, error: String(error?.message || error) })
     }
+  }
+
+  /** What names the turn an accepted intent started, from its receipt, or
+   *  null when nothing does:
+   *  - a canonical receipt (it echoed our submission or an admission): the
+   *    `submission_id` we sent, which a session authority's completion carries
+   *    as `persisted_turn.submission_id` (the admission's `request_id`,
+   *    gateway/session_settlement_recovery.py `completion_payload`;
+   *    tui_gateway/contracts/events.py `PersistedTurn.submission_id`);
+   *  - a legacy receipt with `user_row_id` (the idle path names the row it
+   *    stored, tui_gateway/methods_prompt.py `prompt.submit` survivor_fields):
+   *    the completion's `persisted_turn.user_row_id` / `user_row_ids`
+   *    (agent/persisted_turn_receipt.py);
+   *  - a legacy `queued` receipt (the race where a turn started first) names
+   *    nothing: no `Updated` is claimed for it. */
+  function intentTurnKey(receipt, payload, canonical) {
+    if (canonical && payload?.submissionId) return { submissionId: String(payload.submissionId) }
+    const row = receipt?.user_row_id
+    return Number.isInteger(row) ? { row } : null
+  }
+
+  /** The identity a `message.complete` carries, or null without a
+   *  `persisted_turn`. */
+  function turnIdentity(payload) {
+    const persisted = payload?.persisted_turn
+    if (!persisted || typeof persisted !== 'object') return null
+    const submissionId = typeof persisted.submission_id === 'string' ? persisted.submission_id : ''
+    const rows = [persisted.user_row_id, ...(Array.isArray(persisted.user_row_ids) ? persisted.user_row_ids : [])].filter(Number.isInteger)
+    return { submissionId, rows }
+  }
+
+  /** 'mine', 'other' or 'unknown' (the end names no identity of that kind:
+   *  missing ids are unproven, never a no). */
+  function turnVerdict(key, ident) {
+    if (key.submissionId) return !ident?.submissionId ? 'unknown' : ident.submissionId === key.submissionId ? 'mine' : 'other'
+    return !ident?.rows?.length ? 'unknown' : ident.rows.includes(key.row) ? 'mine' : 'other'
+  }
+
+  /** Resolves when the turn `key` names ends on `runtimeId` after end number
+   *  `from`: true (no new error item) or false (failed, runtime lost, chat
+   *  closed); 'unknown' when an end that names nothing comes first (it may be
+   *  ours: no `Updated` is claimed). Ends of other turns are skipped. */
+  function turnEndWait(runtimeId, from, key) {
+    for (const end of recentEnds) {
+      if (end.n <= from) continue
+      if (end.runtimeId !== runtimeId) return Promise.resolve(false)
+      const verdict = turnVerdict(key, end.ident)
+      if (verdict === 'mine') return Promise.resolve(end.ok)
+      if (verdict === 'unknown') return Promise.resolve('unknown')
+    }
+    return new Promise(resolve => {
+      turnWaits.add({ runtimeId, key, resolve })
+    })
+  }
+
+  function noteTurnEnd(ok, ident = null) {
+    resetIdleRecheck()
+    turnEnds += 1
+    recentEnds.push({ n: turnEnds, ok, ident, runtimeId: state.runtimeId })
+    if (recentEnds.length > 8) recentEnds.shift()
+    for (const wait of [...turnWaits]) {
+      if (wait.runtimeId !== state.runtimeId) {
+        turnWaits.delete(wait)
+        wait.resolve(false)
+        continue
+      }
+      const verdict = turnVerdict(wait.key, ident)
+      if (verdict === 'other') continue
+      turnWaits.delete(wait)
+      wait.resolve(verdict === 'mine' ? ok : 'unknown')
+    }
+    for (const listener of [...turnEndListeners]) {
+      try {
+        listener(ok)
+      } catch {
+        /* a broken listener never breaks the chat */
+      }
+    }
+  }
+
+  /** Be told of every turn end on this chat (a widget whose turn has no
+   *  identity re-reads its page after each); returns the unsubscribe. */
+  function onTurnEnd(listener) {
+    if (disposed || typeof listener !== 'function') return () => undefined
+    turnEndListeners.add(listener)
+    return () => turnEndListeners.delete(listener)
+  }
+
+  function failTurnWaits() {
+    for (const wait of [...turnWaits]) wait.resolve(false)
+    turnWaits.clear()
   }
 
   /** A stored user row newer than what was loaded when the message was sent,
@@ -2427,6 +2906,11 @@ export function createChatController(bot, deps, options = {}) {
     retireCancel = null
     for (const cancel of deliveryChecks.values()) cancel()
     deliveryChecks.clear()
+    for (const entry of [...heldIntents]) dropIntent(entry, { ok: false, error: 'This chat is closed' })
+    idleRecheckCancel?.()
+    idleRecheckCancel = null
+    failTurnWaits()
+    turnEndListeners.clear()
     payloads.clear()
     sends.clear()
     // Images still staged on the runtime (a refused send nobody resent, an
@@ -2491,6 +2975,7 @@ export function createChatController(bot, deps, options = {}) {
     completeSlash: guard(completeSlash, () => Promise.resolve({ items: [], replaceFrom: 0 })),
     pluginRequest: guard(pluginRequest, rejected),
     sendIntent: guard(sendIntent, notDone),
+    dismissAside,
     answerPrompt: guard(answerPrompt, notDone),
     pickClarify,
     pageClarify,

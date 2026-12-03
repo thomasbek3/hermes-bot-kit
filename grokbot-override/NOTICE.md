@@ -94,6 +94,22 @@ The T3 Code mark is T3 Code's own 32x32 favicon, embedded unchanged as a data: P
 Brand names and logos are trademarks of their owners; they appear only to identify the service a link opens,
 and no endorsement is implied. CC0 grants no trademark rights.
 
+## Hermes Bot by dantemoon1 (MIT)
+
+Source: https://github.com/dantemoon1/hermes-bot at commit `5dc645a` (a Swift macOS app). Copyright (c) 2026
+dantemoon1, MIT License. No code was copied: the ideas and protocol findings below were re-implemented in this
+kit's own JavaScript, and each file that adapts one names the project in a header comment.
+
+| Idea (their file) | Used in |
+|---|---|
+| A hidden widget/card intent is sent with `queued: true` so a busy bot keeps it hidden (`LiveChat.swift`); `gui` is the session authority's name for the desktop surface (`GatewayClient.swift` `interfaceKind`) | `src/core/session.js`, `src/core/create-chat.js` |
+| Live inline pages: the app's own "Sent … / Updating… / Updated" line and an in-place re-read after the turn (`InlinePage.swift`, `ChatView.swift`); sibling scripts and stylesheets inlined, with the same path rules and the 8-file / 5 MB limits (`PageFiles.swift`) | `src/core/directives.js`, `src/ui/Directives.tsx` |
+| The send check: what a page may send (`InlinePage.swift` `mayBeSent`) | `src/core/directives.js` `intentTextProblem` |
+| A row says what its bot waits for, and chats at work are looked over for waiting ones (`RosterModel.swift` `waitingText`, `rowPreview`, `lookForQuestions`) | `src/core/waiting.js`, `src/ui/Roster.tsx` |
+| A new soul taken up by the open chat on its next turn via Hermes's `sessions refresh-prompts` (`BotDetails.swift` `renewInstructions`) | `src/core/profileConfig.js`, `src/ui/rosterActions.ts` |
+| `/btw` as a side question in a dashed card that is not part of the chat (`SlashCommands.swift` `askAside`, `SlashMenu.swift`) | `src/core/slash.js`, `src/core/session.js`, `src/ui/Chat.tsx` |
+| Mark as read / Mark as unread in a bot's menu (`RosterModel.swift`) | `src/core/unreadStore.js`, `src/ui/app.ts`, `src/ui/RosterMenus.tsx` |
+
 ## The built file
 
 `plugin.js` is installed and shared as a single file, so `build.mjs` copies the full text of the kit's MIT

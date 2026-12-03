@@ -2,6 +2,145 @@
 
 ## Unreleased
 
+- **Grokbot Override: no Dismiss once a widget's send is on its way.** A widget click
+  waiting for a busy bot offers **Dismiss**; as soon as the bot is free and the send
+  starts going out, the line switches to `Sending…` without **Dismiss**, then
+  `Sent`/`Updating…`/`Updated` as before. `src/core/session.js`, `src/core/directives.js`,
+  `src/ui/Directives.tsx`; tests `grokbot-override/test/hb-ideas-fix2-dispatch.test.mjs`,
+  `hb-ideas-fix2-widget-sending.test.mjs`.
+
+- **Grokbot Override: a widget's `Updated` belongs to its own turn.** The line under a
+  `::preview` widget says `Updated` only when the turn that just ended carries the
+  identity Hermes gave that send (its submission id on a session-authority gateway,
+  its stored message row on the older one); other turns ending first no longer count.
+  When Hermes gives no identity, the line just says `Sent "…"` and the page is read
+  again after every turn for 10 minutes. `src/core/session.js`,
+  `src/ui/Directives.tsx`; tests `grokbot-override/test/hb-ideas-fix2-intent-identity.test.mjs`,
+  `hb-ideas-fix2-widget-unnamed.test.mjs`.
+
+- **Grokbot Override: a held widget or card click waits until Hermes is really idle.**
+  The end of a turn reaches the chat before Hermes has finished it and started any
+  message queued behind it, so a click released at that moment could still join a
+  visible message. A held click now goes out only once Hermes says the chat is idle
+  with nothing queued (it asks again after 1 second, then up to every 5 seconds,
+  still within the 10-minute limit). A send refused because the bot's session had
+  closed reconnects and goes through the same checks again instead of going straight
+  out. `src/core/session.js`; test `grokbot-override/test/hb-ideas-fix2-intent-idle.test.mjs`.
+
+- **Grokbot Override: `/btw` answers that arrive early are never lost.** An answer
+  that reaches the chat before its question's acknowledgement is kept for up to 60
+  seconds; at most 8 are kept and the oldest makes room for the newest. Answers to
+  side questions whose card was closed are ignored instead of filling that space.
+  `src/core/session.js`; test `grokbot-override/test/hb-ideas-fix2-btw-cache.test.mjs`.
+
+- **Grokbot Override: a widget page that mixes modules and `defer` scripts is not
+  inlined.** When a `::preview` page names both a `type="module"` script and a
+  classic `defer` script beside it, inlining would change the order they run in, so
+  none of its sibling files are read or inlined: the page shows as it did before
+  sibling files were supported. Pages with only deferred classic scripts, or only
+  modules, are inlined as before. `src/core/directives.js`; test
+  `grokbot-override/test/hb-ideas-fix2-mixed-defer.test.mjs`.
+
+- **Grokbot Override: a dismissed `/btw` card stays closed.** Closing a side
+  question's card before the bot had acknowledged it no longer brings it back when
+  the acknowledgement, an error, the answer or the timeout arrives later.
+  `src/core/session.js`; test `grokbot-override/test/hb-ideas-fix1-btw-dismissed.test.mjs`.
+
+- **Grokbot Override: the "Waiting for…" scan reaches every bot.** Each background
+  pass still asks about at most 3 bots, but at least one of them is a bot not yet
+  known to be waiting, and both groups take turns, so with three bots already
+  waiting a fourth that starts waiting is still found. `src/core/waiting.js`; test
+  `grokbot-override/test/hb-ideas-fix1-waiting-fair.test.mjs`.
+
+- **Grokbot Override: inlined `defer` scripts still run after the page.** A widget
+  page's `<script defer src>` beside it is inlined at the end of `<body>` (in order)
+  instead of in its place, so it can reach the page's elements as it did before
+  inlining. Modules stay modules; `async` scripts keep their place.
+  `src/core/directives.js`; test `grokbot-override/test/hb-ideas-fix1-defer-scripts.test.mjs`.
+
+- **Grokbot Override: widget files cannot escape through a symlink.** A script or
+  stylesheet beside a `::preview` page is inlined only when the real path Hermes
+  read it from (symlinks followed) is inside the page's own real folder; anything
+  else is left out and the page still shows. `src/core/directives.js`,
+  `src/ui/Directives.tsx`; test `grokbot-override/test/hb-ideas-fix1-asset-symlink.test.mjs`.
+
+- **Grokbot Override: a widget or card click to a busy bot now waits.** Card and
+  `::preview` widget sends are hidden turns, but Hermes's busy queue merges a
+  text-only prompt into a visible one already waiting, so the click could still show
+  up inside a user bubble. Such a send is no longer submitted while the bot is busy:
+  it waits in the chat and goes out once the turn ends (one per turn, in order). A
+  widget's line says `Waiting for <bot> to finish…` with **Dismiss** meanwhile; a
+  closed chat or 10 minutes of waiting drops it with an error. `Updated` now follows
+  the turn that send started (by its own accepted submit), not the next end of work.
+  `src/core/session.js`, `src/core/directives.js`, `src/ui/Directives.tsx`,
+  `src/ui/Chat.tsx`; tests `grokbot-override/test/hb-ideas-1-intent-held.test.mjs`,
+  `hb-ideas-fix1-intent-turn.test.mjs`, `hb-ideas-fix1-widget-waiting.test.mjs`.
+
+- **Grokbot Override: Mark as read / Mark as unread.** A bot row's menu (right-click
+  or ⋯) now has **Mark as unread** (the blue dot shows until you open the bot or mark
+  it read) and **Mark as read**. Kept in the override's own unread store in plugin
+  storage, so it survives a restart; nothing is written to the gateway. Idea from
+  dantemoon1/hermes-bot (MIT). `src/core/unreadStore.js`, `src/ui/app.ts`,
+  `src/ui/RosterMenus.tsx`; test `grokbot-override/test/hb-ideas-7-mark-unread.test.mjs`.
+
+- **Grokbot Override: `/btw` side questions.** `/btw <question>` asks the bot a side
+  question about the chat (`prompt.btw`); the answer (`btw.complete`) shows in a
+  dashed card marked "Not part of the chat" that you can dismiss. It is never added
+  to the conversation. Shown in the slash menu only while the bot's gateway offers
+  it. Idea from dantemoon1/hermes-bot (MIT). `src/core/slash.js`,
+  `src/core/session.js`, `src/ui/Chat.tsx`; test `grokbot-override/test/hb-ideas-6-btw.test.mjs`.
+
+- **Grokbot Override: personality edits apply from the next message.** After a
+  SOUL save, the bot's Bot Chat is asked to rebuild its system prompt on its next
+  turn (`hermes --profile <p> sessions refresh-prompts --session <id> --json` through
+  `cli.exec` on the bot's own route, with the backend profile name). Without that
+  command or `cli.exec` it is skipped silently and the old behaviour stays (the new
+  personality applies when the chat's agent next starts). Idea from
+  dantemoon1/hermes-bot (MIT). `src/core/profileConfig.js`, `src/ui/rosterActions.ts`;
+  test `grokbot-override/test/hb-ideas-5-soul-refresh.test.mjs`.
+
+- **Grokbot Override: roster rows say when a bot is waiting on you.** A bot blocked
+  on you shows `Waiting for approval`, `Waiting for your answer`, `Waiting for a
+  secret`, `Waiting for a password` or `Waiting to connect` instead of its last
+  message (the open chat knows the exact kind). Bots whose chat is not open are found
+  by a read-only `session.active_list` in the existing per-connection background pass
+  (a few bots per pass, every 45 s, backed off and paused while hidden); Hermes does
+  not say what those wait for, so they read `Waiting for you`. The amber dot is
+  unchanged. Idea from dantemoon1/hermes-bot (MIT). `src/core/waiting.js`,
+  `src/ui/app.ts`, `src/ui/Roster.tsx`; test `grokbot-override/test/hb-ideas-4-waiting-rows.test.mjs`.
+
+- **Grokbot Override: widget and card sends refuse hidden characters.** Text a
+  `::preview` widget or a card button asks to send is refused (with the chat's own
+  error line, nothing sent) when it holds bidi overrides, zero-width or other
+  invisible characters, control characters (tab and line break are fine), U+2800,
+  private-use or unassigned code points, or starts with `[system:`. Idea from
+  dantemoon1/hermes-bot (MIT). `src/core/directives.js`, `src/core/session.js`,
+  `src/ui/Directives.tsx`; tests `grokbot-override/test/hb-ideas-3-send-sanitizer*.test.mjs`.
+
+- **Grokbot Override: live `::preview` widgets.** After you click **Send** for a
+  widget's text, a line under the widget says `Sent "<text>"`, then `Updating…`
+  while the bot works on it, then `Updated` once the page has been read again and
+  the widget redrawn in place (a failed turn leaves only the Sent line). Scripts
+  and stylesheets the page loads from beside it (same folder or below, at most 8
+  files, 5 MB) are now inlined, so a chart page that ships its own `chart.js`
+  works. Consent (Send / Dismiss), the no-network CSP, the 500-character cap and
+  the throttle are unchanged. Idea from dantemoon1/hermes-bot (MIT).
+  `src/core/directives.js`, `src/ui/Directives.tsx`, `src/ui/Chat.tsx`; tests
+  `grokbot-override/test/hb-ideas-2-live-widgets*.test.mjs`.
+
+- **Grokbot Override: a card or widget click to a busy bot stays hidden.** Card
+  buttons and `::preview` widget sends are hidden turns (`display_kind: 'hidden'`),
+  but Hermes keeps that only for a prompt that waits its turn: to a bot already
+  working, its default busy mode turned the text into a live correction stored with
+  no display kind, which showed as a user bubble. Intents now always go with
+  `queued: true` (an idle bot still starts at once). A new Bot Chat whose create is
+  refused for its `desktop` source (a host that did not translate it for the
+  session authority) is resent once as `gui`, the authority's name for the same
+  surface, instead of without a source (which built the bot for the terminal).
+  Idea from dantemoon1/hermes-bot (MIT, see `grokbot-override/NOTICE.md`).
+  `src/core/session.js`, `src/core/create-chat.js`; tests
+  `grokbot-override/test/hb-ideas-1-intent-queued.test.mjs`, `cards7-source.test.mjs`.
+
 - **Grokbot Override: folder, website and schedule approvals show what they ask.**
   Hermes v0.23.4 and newer send approval requests with a `kind`: a sandbox asking
   for a folder (`access`: `path`, read or read/write, a `risk` line) or a site

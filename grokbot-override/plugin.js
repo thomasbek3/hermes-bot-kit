@@ -43195,18 +43195,416 @@ function previewHeightFrom(data, token) {
   if (typeof h !== "number" || !Number.isFinite(h) || h <= 0) return null;
   return Math.min(PREVIEW_MAX_HEIGHT, Math.max(PREVIEW_MIN_HEIGHT, Math.ceil(h)));
 }
+var REFUSED_CHAR = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}⠀]/u;
+var PRESENTATION_SELECTOR = /^[︎️]$/;
+var EMOJI = /\p{Extended_Pictographic}|\p{Emoji_Presentation}/u;
+var INTENT_REFUSED_HIDDEN = "Not sent: it has hidden or control characters";
+var INTENT_REFUSED_SYSTEM = "Not sent: it looks like a system notice";
+function intentTextProblem(text3) {
+  const words = String(text3 ?? "").trim();
+  if (/^\[system:/i.test(words)) return INTENT_REFUSED_SYSTEM;
+  let previous = "";
+  for (const char of words) {
+    const prior = previous;
+    previous = char;
+    if (char === "\n" || char === "	") continue;
+    if (PRESENTATION_SELECTOR.test(char) && EMOJI.test(prior)) continue;
+    if (REFUSED_CHAR.test(char)) return INTENT_REFUSED_HIDDEN;
+  }
+  return "";
+}
 function previewIntentFrom(data, token, now, lastAcceptedAt) {
   if (!isObject(data) || data.type !== INTENT_TYPE || data.token !== token) return null;
   const id = typeof data.id === "number" && Number.isSafeInteger(data.id) ? data.id : null;
   const prompt = typeof data.prompt === "string" ? data.prompt.trim() : "";
   if (!prompt) return { kind: "reject", id, ack: { ok: false, error: "invalid" } };
   if (prompt.length > MAX_SEND_CHARS) return { kind: "reject", id, ack: { ok: false, error: "too_long", maxLength: MAX_SEND_CHARS } };
+  const problem = intentTextProblem(prompt);
+  if (problem) return { kind: "reject", id, ack: { ok: false, error: "refused" }, problem };
   const elapsed = now - lastAcceptedAt;
   if (lastAcceptedAt > 0 && elapsed < INTENT_THROTTLE_MS) return { kind: "reject", id, ack: { ok: false, error: "throttled", retryAfterMs: INTENT_THROTTLE_MS - elapsed } };
   return { kind: "accept", id, prompt };
 }
 function previewAck(token, id, ack) {
   return { type: ACK_TYPE, token, id, ack };
+}
+var PREVIEW_ASSET_MAX_FILES = 8;
+var PREVIEW_ASSET_MAX_BYTES = 5e6;
+var ASSET_NAME_MAX = 300;
+var ASSET_PART = /^[A-Za-z0-9._-]+$/;
+var MODULE_TYPE = "module";
+var SCRIPT_TYPES = /* @__PURE__ */ new Set([
+  "",
+  "module",
+  "application/ecmascript",
+  "application/javascript",
+  "application/x-ecmascript",
+  "application/x-javascript",
+  "text/ecmascript",
+  "text/javascript",
+  "text/javascript1.0",
+  "text/javascript1.1",
+  "text/javascript1.2",
+  "text/javascript1.3",
+  "text/javascript1.4",
+  "text/javascript1.5",
+  "text/jscript",
+  "text/livescript",
+  "text/x-ecmascript",
+  "text/x-javascript"
+]);
+var ASSET_TAG_RE = /<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>\s*<\/script\s*>|<link\b((?:[^>"']|"[^"]*"|'[^']*')*)\/?>/gi;
+var TAG_ATTR_RE = /([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+function tagAttrs(raw) {
+  const attrs = {};
+  for (const m of String(raw || "").matchAll(TAG_ATTR_RE)) {
+    const name = m[1].toLowerCase();
+    if (!(name in attrs)) attrs[name] = m[2] ?? m[3] ?? m[4] ?? "";
+  }
+  return attrs;
+}
+function previewAssetKey(name) {
+  let key = String(name || "").trim();
+  while (key.startsWith("./")) key = key.slice(2);
+  return key;
+}
+function previewAssetPath(name, kind, pageRel) {
+  const key = previewAssetKey(name);
+  if (!key || key.length > ASSET_NAME_MAX) return null;
+  const parts = key.split("/");
+  if (!parts.every((part) => part && part[0] !== "." && ASSET_PART.test(part))) return null;
+  const last = parts[parts.length - 1].toLowerCase();
+  const endings = kind === "script" ? [".js", ".mjs"] : kind === "style" ? [".css"] : [];
+  if (!endings.some((end) => last.endsWith(end))) return null;
+  const page = String(pageRel || "");
+  const slash = page.lastIndexOf("/");
+  return (slash >= 0 ? page.slice(0, slash + 1) : "") + parts.join("/");
+}
+function assetOf(scriptAttrs, linkAttrs) {
+  if (scriptAttrs !== void 0) {
+    const a3 = tagAttrs(scriptAttrs);
+    const scriptType = String(a3.type ?? "").trim().toLowerCase();
+    const isModule = scriptType === MODULE_TYPE;
+    if (!SCRIPT_TYPES.has(scriptType) || !("src" in a3)) return null;
+    if ("nomodule" in a3 && !isModule) return null;
+    const deferred = !isModule && "defer" in a3 && !("async" in a3);
+    return { kind: "script", name: previewAssetKey(a3.src), module: isModule, deferred, media: "" };
+  }
+  const a2 = tagAttrs(linkAttrs);
+  const rel = String(a2.rel || "").toLowerCase().split(/\s+/);
+  if (!rel.includes("stylesheet") || rel.includes("alternate") || !("href" in a2)) return null;
+  return { kind: "style", name: previewAssetKey(a2.href), module: false, deferred: false, media: String(a2.media || "") };
+}
+function previewAssetRefs(html, pageRel) {
+  const found = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const m of String(html || "").matchAll(ASSET_TAG_RE)) {
+    const asset = assetOf(m[1], m[2]);
+    if (!asset) continue;
+    const path = previewAssetPath(asset.name, asset.kind, pageRel);
+    const key = `${asset.kind}:${asset.name}`;
+    if (!path || seen.has(key)) continue;
+    seen.add(key);
+    found.push({ kind: asset.kind, name: asset.name, path, module: asset.module, deferred: asset.deferred });
+    if (found.length >= PREVIEW_ASSET_MAX_FILES) break;
+  }
+  return found;
+}
+function mixesModuleAndDefer(assets) {
+  const list = [...assets || []];
+  return list.some((asset) => asset?.kind === "script" && asset.module) && list.some((asset) => asset?.kind === "script" && asset.deferred);
+}
+var utf8Bytes = (text3) => typeof TextEncoder === "function" ? new TextEncoder().encode(text3).length : unescape(encodeURIComponent(text3)).length;
+function realFolderOf(path) {
+  const value = String(path || "");
+  if (!value || !(value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("\\\\"))) return "";
+  if (/(^|[\\/])\.\.?([\\/]|$)/.test(value)) return "";
+  const cut2 = Math.max(value.lastIndexOf("/"), value.lastIndexOf("\\"));
+  return cut2 >= 0 ? value.slice(0, cut2 + 1) : "";
+}
+function insideRealFolder(path, folder) {
+  const value = String(path || "");
+  if (!folder || !value.startsWith(folder) || value.length === folder.length) return false;
+  return !/(^|[\\/])\.\.?([\\/]|$)/.test(value);
+}
+async function readPreviewAssets(html, pageRel, read, { maxBytes = PREVIEW_ASSET_MAX_BYTES, pagePath = "" } = {}) {
+  const files = {};
+  const folder = realFolderOf(pagePath);
+  if (!folder) return files;
+  const refs = previewAssetRefs(html, pageRel);
+  if (mixesModuleAndDefer(refs)) return files;
+  let left = maxBytes;
+  for (const ref of refs) {
+    if (left <= 0) break;
+    let result;
+    try {
+      result = await read(ref.path);
+    } catch {
+      continue;
+    }
+    if (!result || result.binary || result.truncated || typeof result.text !== "string") continue;
+    if (!insideRealFolder(result.path, folder)) continue;
+    const bytes = utf8Bytes(result.text);
+    if (bytes > left) break;
+    left -= bytes;
+    files[`${ref.kind}:${ref.name}`] = result.text;
+  }
+  return files;
+}
+function inlinePreviewAssets(html, files) {
+  const doc = String(html || "");
+  if (!files || !Object.keys(files).length) return doc;
+  const present = [];
+  for (const m of doc.matchAll(ASSET_TAG_RE)) {
+    const asset = assetOf(m[1], m[2]);
+    if (asset && typeof files[`${asset.kind}:${asset.name}`] === "string") present.push(asset);
+  }
+  if (mixesModuleAndDefer(present)) return doc;
+  let bodyClose = -1;
+  for (const m of doc.matchAll(/<\/body\s*>/gi)) bodyClose = m.index;
+  const deferred = [];
+  let out = "";
+  let at = 0;
+  let bodyCloseOut = -1;
+  const copy = (end) => {
+    if (bodyClose >= at && bodyClose < end) bodyCloseOut = out.length + (bodyClose - at);
+    out += doc.slice(at, end);
+  };
+  for (const m of doc.matchAll(ASSET_TAG_RE)) {
+    copy(m.index);
+    at = m.index + m[0].length;
+    const asset = assetOf(m[1], m[2]);
+    const text3 = asset ? files[`${asset.kind}:${asset.name}`] : void 0;
+    if (typeof text3 !== "string") {
+      out += m[0];
+      continue;
+    }
+    if (asset.kind === "script") {
+      const body = text3.replace(/<\/(script)/gi, "<\\/$1").replace(/<!--/g, "<\\!--");
+      const tag = `<script${asset.module ? ' type="module"' : ""}>${body}<\/script>`;
+      if (asset.deferred) deferred.push(tag);
+      else out += tag;
+      continue;
+    }
+    const media = asset.media && !/["<>]/.test(asset.media) ? ` media="${asset.media}"` : "";
+    out += `<style${media}>${text3.replace(/<\/(style)/gi, "<\\/$1")}</style>`;
+  }
+  copy(doc.length);
+  if (!deferred.length) return out;
+  const tail = deferred.join("");
+  return bodyCloseOut >= 0 ? out.slice(0, bodyCloseOut) + tail + out.slice(bodyCloseOut) : out + tail;
+}
+function sentLineWords(words) {
+  return String(words || "").split(/\s+/).filter(Boolean).join(" ");
+}
+function startSentLine(words, status = "updating") {
+  return { words: String(words || ""), status };
+}
+function sentLineState(line, botName) {
+  const status = line?.status;
+  if (status === "waiting") return `Waiting for ${String(botName || "").trim() || "the bot"} to finish…`;
+  if (status === "sending") return "Sending…";
+  if (status === "updating" || status === "reading") return "Updating…";
+  if (status === "updated") return "Updated";
+  return "";
+}
+
+// src/core/activity.js
+function botActivitySession(bot) {
+  const preferred = bot?.canonical_session;
+  const last = bot?.last_session;
+  if (!preferred || !last) return preferred || last || null;
+  return (preferred.last_active || 0) >= (last.last_active || 0) ? preferred : last;
+}
+function botCanonicalSessionId(bot) {
+  return bot?.canonical_session?.resolved_id ?? bot?.canonical_session?.id ?? null;
+}
+function createActivityTracker(deps) {
+  const watermarks = /* @__PURE__ */ new Map();
+  const lastToasted = /* @__PURE__ */ new Map();
+  let seeded = false;
+  function track(roster) {
+    const list = Array.isArray(roster) ? roster : [];
+    if (!list.length) return;
+    const seeding = !seeded;
+    seeded = true;
+    for (const bot of list) {
+      const key = rowKey(bot);
+      const activity2 = botActivitySession(bot);
+      const ts = Number(activity2?.last_active || 0);
+      const seen = watermarks.has(key);
+      const prev = seen ? watermarks.get(key) : 0;
+      watermarks.set(key, Math.max(prev, ts));
+      if (seeding || !seen || ts <= prev) {
+        lastToasted.set(key, String(activity2?.preview || "").trim());
+        continue;
+      }
+      if (deps.selectedKey() === key) {
+        deps.readOpen?.(bot);
+        deps.refreshOpen?.(bot);
+        continue;
+      }
+      if (isSilenceReply(String(activity2?.preview || ""))) continue;
+      const canonical2 = botCanonicalSessionId(bot);
+      if (canonical2) deps.markUnread?.(canonical2, bot.name);
+      if (deps.isHidden?.(bot)) continue;
+      const preview = String(activity2?.preview || "").trim();
+      if (lastToasted.get(key) === preview) continue;
+      lastToasted.set(key, preview);
+      if (deps.toastsEnabled?.()) {
+        const label = deps.label ? deps.label(bot) : String(bot.name);
+        const inbound = /^Message from/i.test(preview);
+        deps.notify?.({
+          kind: "info",
+          title: inbound ? `🤖 New message for ${label}` : `${label} has new activity`,
+          message: preview.slice(0, 140) || "Open the chat to see it."
+        });
+      }
+    }
+  }
+  function reseed() {
+    seeded = false;
+    watermarks.clear();
+    lastToasted.clear();
+  }
+  return { track, reseed };
+}
+
+// src/core/waiting.js
+var WAITING_POLL_MS = 45e3;
+var WAITING_MAX_PER_PASS = 3;
+var WAITING_UNKNOWN_TEXT = "Waiting for you";
+var TEXTS = {
+  approval: "Waiting for approval",
+  clarify: "Waiting for your answer",
+  secret: "Waiting for a secret",
+  sudo: "Waiting for a password",
+  "vault-unlock": "Waiting for a password",
+  "vault-login": "Waiting for a password",
+  "vault-code": "Waiting for your answer",
+  connection: "Waiting to connect"
+};
+function waitingText(kind) {
+  if (!kind) return "";
+  return TEXTS[kind] || WAITING_UNKNOWN_TEXT;
+}
+function openChatWaitingKind(state) {
+  const chat = state?.chat;
+  if (!chat) return "";
+  if (Array.isArray(chat.items) && chat.items.some((item) => item?.kind === "approval" && item.status === "pending")) return "approval";
+  const waiting = chat.waiting;
+  if (!waiting || !waiting.kind) return "";
+  if (waiting.kind === "connection" && waiting.settled) return "";
+  return String(waiting.kind);
+}
+function botChatIds(bot) {
+  const ids = /* @__PURE__ */ new Set();
+  for (const id of [bot?.canonical_session?.id, bot?.canonical_session?.resolved_id, botCanonicalSessionId(bot)]) {
+    if (id) ids.add(String(id));
+  }
+  return ids;
+}
+function listedRow(sessions, ids) {
+  for (const row of sessions) {
+    if (ids.has(String(row?.session_key || "")) || ids.has(String(row?.id || ""))) return row;
+  }
+  return null;
+}
+function createWaitingTracker(deps) {
+  const now = typeof deps.now === "function" ? deps.now : () => Date.now();
+  let entries = {};
+  const cursors = /* @__PURE__ */ new Map();
+  const unsupported = /* @__PURE__ */ new Set();
+  const publish = (next) => {
+    entries = next;
+    deps.set(entries);
+  };
+  const mark = (key, waiting) => {
+    if (waiting && !entries[key]) publish({ ...entries, [key]: { since: now() } });
+    else if (!waiting && entries[key]) {
+      const next = { ...entries };
+      delete next[key];
+      publish(next);
+    }
+  };
+  function pick(lane, bots) {
+    const keys2 = bots.map((bot) => deps.keyOf(bot));
+    const waiting = [];
+    const rest = [];
+    bots.forEach((bot, i) => (entries[keys2[i]] ? waiting : rest).push(i));
+    const cursor = cursors.get(lane) || { waiting: "", rest: "" };
+    const reserved = rest.length ? 1 : 0;
+    const waitingCount = Math.min(waiting.length, WAITING_MAX_PER_PASS - reserved);
+    const restCount = Math.min(rest.length, WAITING_MAX_PER_PASS - waitingCount);
+    const take = (group, last, count) => {
+      if (!count) return [];
+      const lastAt = keys2.indexOf(last);
+      let start2 = lastAt < 0 ? 0 : group.findIndex((i) => i > lastAt);
+      if (start2 < 0) start2 = 0;
+      return Array.from({ length: count }, (_, n) => group[(start2 + n) % group.length]);
+    };
+    const fromWaiting = take(waiting, cursor.waiting, waitingCount);
+    const fromRest = take(rest, cursor.rest, restCount);
+    cursors.set(lane, {
+      waiting: fromWaiting.length ? keys2[fromWaiting[fromWaiting.length - 1]] : cursor.waiting,
+      rest: fromRest.length ? keys2[fromRest[fromRest.length - 1]] : cursor.rest
+    });
+    return [...fromWaiting, ...fromRest].map((i) => bots[i]);
+  }
+  async function pass(lane, bots, live = () => true) {
+    if (unsupported.has(lane)) return true;
+    const eligible = (Array.isArray(bots) ? bots : []).filter((bot) => botChatIds(bot).size > 0);
+    let ok = true;
+    const answered = /* @__PURE__ */ new Set();
+    for (const bot of pick(lane, eligible)) {
+      const key = deps.keyOf(bot);
+      if (answered.has(key)) continue;
+      if (!live()) return ok;
+      let res;
+      try {
+        res = await deps.request(bot);
+      } catch (error) {
+        if (looksUnsupported(error)) {
+          unsupported.add(lane);
+          for (const other of eligible) mark(deps.keyOf(other), false);
+          return true;
+        }
+        ok = false;
+        continue;
+      }
+      if (!live()) return ok;
+      if (!Array.isArray(res?.sessions)) {
+        ok = false;
+        continue;
+      }
+      for (const other of eligible) {
+        const otherKey = deps.keyOf(other);
+        const row = listedRow(res.sessions, botChatIds(other));
+        if (otherKey !== key && !row) continue;
+        answered.add(otherKey);
+        mark(otherKey, String(row?.status || "") === "waiting");
+      }
+    }
+    return ok;
+  }
+  return {
+    pass,
+    get: () => entries,
+    forget: (key) => mark(key, false),
+    prune(keys2) {
+      const keep = new Set(keys2);
+      const stale = Object.keys(entries).filter((key) => !keep.has(key));
+      if (!stale.length) return;
+      const next = { ...entries };
+      for (const key of stale) delete next[key];
+      publish(next);
+    },
+    reset() {
+      cursors.clear();
+      unsupported.clear();
+      if (Object.keys(entries).length) publish({});
+    }
+  };
 }
 
 // src/core/voice.js
@@ -43238,7 +43636,12 @@ function micErrorMessage(error) {
 // src/core/create-chat.js
 var KICKOFF_TEXT = "Hey, tell me about yourself!";
 var CREATE_SOURCE = "desktop";
+var AUTHORITY_CREATE_SOURCE = "gui";
 var KICKOFF_DELAY_MS = 400;
+function sourceCorrected(params, corrected) {
+  if (params?.source !== CREATE_SOURCE || !corrected || "source" in corrected) return corrected;
+  return { ...corrected, source: AUTHORITY_CREATE_SOURCE };
+}
 var creations = /* @__PURE__ */ new Map();
 function creationKey(bot) {
   const route = botConnectionRoute(bot);
@@ -43268,7 +43671,15 @@ function createCanonicalChat(requestForBot2, bot, { kickoff = false, kickoffText
     } catch (error) {
       const corrected = withoutRefusedParams(error, params, ["profile"]);
       if (!corrected) throw error;
-      res = await create(corrected);
+      const renamed = sourceCorrected(params, corrected);
+      try {
+        res = await create(renamed);
+      } catch (again) {
+        if (renamed === corrected) throw again;
+        const bare2 = withoutRefusedParams(again, renamed, ["profile"]);
+        if (!bare2 || "source" in bare2) throw again;
+        res = await create(bare2);
+      }
     }
     const sid = String(res?.stored_session_id || "");
     const runtime = String(res?.session_id || "");
@@ -44269,7 +44680,6 @@ var DESKTOP_ONLY = /* @__PURE__ */ new Set([
   "details",
   "logs",
   "mouse",
-  "btw",
   "bg",
   "background"
 ]);
@@ -44284,7 +44694,7 @@ function parseSlash(text3) {
 function slashSurface(parsed2) {
   if (!parsed2) return "none";
   if (parsed2.name === "new") return parsed2.arg ? "exec" : "new-guard";
-  if (["compress", "status", "help", "title", "steer", "queue", "model", "undo", "retry"].includes(parsed2.name)) return parsed2.name;
+  if (["compress", "status", "help", "title", "steer", "queue", "model", "undo", "retry", "btw"].includes(parsed2.name)) return parsed2.name;
   if (DESKTOP_ONLY.has(parsed2.raw) || DESKTOP_ONLY.has(parsed2.name)) return "desktop";
   return "exec";
 }
@@ -44324,9 +44734,21 @@ var HELP_TEXT = [
   "/new, /reset: this Bot Chat never resets, so it compacts instead",
   "/status: this session’s status",
   "/steer <text>: nudge the running reply; /queue <text>: send after it",
+  "/btw <question>: a side question about this chat, answered apart (not part of the chat)",
   "/<skill> and every other gateway command run here as in Hermes",
   "Window commands (/skin, /profile, /pet, /save …) belong to the Hermes window."
 ].join("\n");
+function withoutBtw(items) {
+  return (Array.isArray(items) ? items : []).filter((item) => {
+    const text3 = String(item?.text ?? item?.name ?? item?.display ?? item ?? "").trim().toLowerCase();
+    return !/^\/?btw\b/.test(text3);
+  });
+}
+function asideAnswer(payload) {
+  const text3 = String(payload?.text ?? "").trim();
+  if (/^error:\s*/i.test(text3)) return { error: text3.replace(/^error:\s*/i, "") || "The side question failed.", text: "" };
+  return { error: "", text: text3 };
+}
 
 // src/core/session.js
 var HISTORY_PAGE = 120;
@@ -44335,6 +44757,10 @@ var RESUME_TIMEOUT_MS = 18e4;
 var APPROVAL_POLL_MS = 2e3;
 var IDLE_REFRESH_MS = 15e3;
 var WATCH_FIRST_MS = 1e4;
+var ASIDE_WAIT_MS = 18e4;
+var EARLY_ASIDE_MAX = 8;
+var EARLY_ASIDE_TTL_MS = 6e4;
+var DISMISSED_ASIDE_TASKS_MAX = 64;
 var WATCH_MAX_MS = 6e4;
 var REATTACH_DELAYS_MS = [1e3, 5e3, 3e4];
 var RECONNECTING_NOTICE_MS = 1e4;
@@ -44355,6 +44781,9 @@ var RETIRE_MAX_MS = 30 * 6e4;
 var DELIVERY_CHECK_MS = 4e3;
 var DELIVERY_CHECK_TRIES = 3;
 var EVENT_BUFFER_MAX = 512;
+var INTENT_HOLD_MAX_MS = 10 * 6e4;
+var INTENT_IDLE_RECHECK_MS = 1e3;
+var INTENT_IDLE_RECHECK_MAX_MS = 5e3;
 var IDEMPOTENT_EVENTS = /* @__PURE__ */ new Set([
   "approval.request",
   "approval.settled",
@@ -44387,6 +44816,7 @@ function seedFromState(state) {
 function seedItems(seed) {
   return seed.rows.length ? rowsToItems(seed.rows) : seed.items;
 }
+var errorItems = (items) => Array.isArray(items) ? items.reduce((n, item) => n + (item?.kind === "error" ? 1 : 0), 0) : 0;
 function createChatController(bot, deps, options = {}) {
   const attachOnOpen = options.attachOnOpen !== false;
   const seed = chatSeed(options.seed);
@@ -44475,6 +44905,15 @@ function createChatController(bot, deps, options = {}) {
   const sends = /* @__PURE__ */ new Map();
   const staged = /* @__PURE__ */ new Map();
   const inFlightFiles = /* @__PURE__ */ new Map();
+  const heldIntents = [];
+  let intentInFlight = null;
+  let intentPumpQueued = false;
+  let idleRecheckCancel = null;
+  let idleRecheckDelay = INTENT_IDLE_RECHECK_MS;
+  let turnEnds = 0;
+  const recentEnds = [];
+  const turnWaits = /* @__PURE__ */ new Set();
+  const turnEndListeners = /* @__PURE__ */ new Set();
   const emit = () => {
     for (const listener of [...listeners]) {
       try {
@@ -44487,6 +44926,7 @@ function createChatController(bot, deps, options = {}) {
     if (disposed) return;
     state = { ...state, ...typeof patch === "function" ? patch(state) : patch };
     emit();
+    if (heldIntents.length) queueIntentPump();
   };
   const setChat = (update) => set((s) => ({ chat: update(s.chat) }));
   const route = (() => {
@@ -44524,13 +44964,16 @@ function createChatController(bot, deps, options = {}) {
       return;
     }
     if (!admitSeq(event)) return;
+    if (type === "btw.complete") return onAsideAnswer(event?.payload);
     eventCount += 1;
     if (typeof type === "string" && type.startsWith("approval.")) approvalEpoch += 1;
     if (TURN_EVENTS.has(type)) turnSeq += 1;
     if (TEXT_EVENTS.has(type)) textSeq += 1;
     const wasBusy = state.chat.busy;
+    const errorsBefore = errorItems(state.chat.items);
     setChat((chat) => applyEvent(chat, event, now()));
     if (!wasBusy && state.chat.busy) onTurnStarted();
+    if (wasBusy && !state.chat.busy) noteTurnEnd(errorItems(state.chat.items) <= errorsBefore, type === "message.complete" ? turnIdentity(event?.payload) : null);
     if (wasBusy && !state.chat.busy) onTurnSettled();
     else if (!state.chat.busy && type === "approval.request") startApprovalPoll();
   }
@@ -44549,6 +44992,7 @@ function createChatController(bot, deps, options = {}) {
     return Boolean(value) && (value === state.storedId || value === String(state.canonical?.id || ""));
   }
   function dropRuntime(patch = {}) {
+    failTurnWaits();
     lastSeq = 0;
     seqEpoch = "";
     approvalEpoch += 1;
@@ -44566,6 +45010,7 @@ function createChatController(bot, deps, options = {}) {
   function settleTurn(reason) {
     stopApprovalPoll();
     stopWatch();
+    if (state.chat.busy) noteTurnEnd(reason === "turn ended");
     turnSeq += 1;
     setChat((chat) => {
       const done = finishTurn(chat);
@@ -44671,7 +45116,7 @@ function createChatController(bot, deps, options = {}) {
   async function readPage(offset) {
     return (await readPageMeta(offset)).rows;
   }
-  const keepLocal = (item) => item.failed || item.kind === "command" || item.kind === "clarify" || item.kind === "approval" && item.status === "pending";
+  const keepLocal = (item) => item.failed || item.kind === "command" || item.kind === "aside" || item.kind === "clarify" || item.kind === "approval" && item.status === "pending";
   const keepLive = (item) => !isPersistedItem(item);
   const isOpenSend = (item) => item?.kind === "user" && !item.failed && sends.has(item.id);
   function keepingSends(items, rows, keep) {
@@ -45300,6 +45745,94 @@ function createChatController(bot, deps, options = {}) {
       return call(runtimeId);
     }
   }
+  const asides = /* @__PURE__ */ new Map();
+  const earlyAsides = /* @__PURE__ */ new Map();
+  const dismissedAsideTasks = /* @__PURE__ */ new Set();
+  let btwServed = true;
+  const dismissedAsides = /* @__PURE__ */ new Set();
+  function asideItem(id, patch) {
+    if (dismissedAsides.has(id)) return;
+    setChat((chat) => {
+      const exists = chat.items.some((item) => item.id === id);
+      const items = exists ? chat.items.map((item) => item.id === id ? { ...item, ...patch } : item) : [...chat.items, { kind: "aside", id, at: now(), ...patch }];
+      return { ...chat, items };
+    });
+  }
+  function forgetAsideTask(task) {
+    dismissedAsideTasks.delete(task);
+    dismissedAsideTasks.add(task);
+    while (dismissedAsideTasks.size > DISMISSED_ASIDE_TASKS_MAX) dismissedAsideTasks.delete(dismissedAsideTasks.values().next().value);
+    takeEarlyAside(task);
+  }
+  function takeEarlyAside(task) {
+    const early = earlyAsides.get(task);
+    if (!early) return void 0;
+    earlyAsides.delete(task);
+    early.cancel?.();
+    return early.payload;
+  }
+  function keepEarlyAside(task, payload) {
+    takeEarlyAside(task);
+    while (earlyAsides.size >= EARLY_ASIDE_MAX) takeEarlyAside(earlyAsides.keys().next().value);
+    const entry = { payload, cancel: null };
+    earlyAsides.set(task, entry);
+    entry.cancel = setTimer2(() => {
+      if (earlyAsides.get(task) === entry) earlyAsides.delete(task);
+    }, EARLY_ASIDE_TTL_MS);
+  }
+  function onAsideAnswer(payload) {
+    const task = String(payload?.task_id || "");
+    if (!task || dismissedAsideTasks.has(task)) return;
+    const id = asides.get(task);
+    if (!id) {
+      keepEarlyAside(task, payload);
+      return;
+    }
+    asides.delete(task);
+    const { text: text3, error } = asideAnswer(payload);
+    asideItem(id, { running: false, text: text3, error });
+  }
+  async function askAside(id, question) {
+    asideItem(id, { question, text: "", error: "", running: true });
+    let res;
+    try {
+      res = await withRuntime((runtimeId) => deps.requestForBot(bot, "prompt.btw", { session_id: runtimeId, text: question }));
+    } catch (error) {
+      const unserved = isMethodNotServed(error);
+      if (unserved) btwServed = false;
+      asideItem(id, { running: false, error: unserved ? "This bot’s Hermes cannot answer side questions." : String(error?.message || error) });
+      return { ok: true };
+    }
+    const task = String(res?.task_id || "");
+    if (!task) {
+      asideItem(id, { running: false, error: "No side answer was started." });
+      return { ok: true };
+    }
+    const early = takeEarlyAside(task);
+    if (dismissedAsides.has(id)) {
+      forgetAsideTask(task);
+      return { ok: true };
+    }
+    asides.set(task, id);
+    if (early) onAsideAnswer(early);
+    else {
+      setTimer2(() => {
+        if (asides.get(task) !== id) return;
+        asides.delete(task);
+        asideItem(id, { running: false, error: "No answer came back." });
+      }, ASIDE_WAIT_MS);
+    }
+    return { ok: true };
+  }
+  function dismissAside(id) {
+    dismissedAsides.add(id);
+    for (const [task, item] of asides) {
+      if (item !== id) continue;
+      asides.delete(task);
+      forgetAsideTask(task);
+    }
+    setChat((chat) => ({ ...chat, items: chat.items.filter((item) => !(item.kind === "aside" && item.id === id)) }));
+  }
   function commandItem(id, patch) {
     setChat((chat) => {
       const exists = chat.items.some((item) => item.id === id);
@@ -45364,6 +45897,14 @@ function createChatController(bot, deps, options = {}) {
         case "help":
           show(HELP_TEXT);
           return { ok: true };
+        case "btw": {
+          if (!parsed2.arg) {
+            show("Usage: /btw <question>");
+            return { ok: true };
+          }
+          setChat((chat) => ({ ...chat, items: chat.items.map((item) => item.id === id ? { kind: "aside", id, at: item.at } : item) }));
+          return await askAside(id, parsed2.arg);
+        }
         case "title":
           show("This chat keeps its name: “Bot Chat” is how Hermes finds a bot’s one forever-chat, so it cannot be renamed.");
           return { ok: true };
@@ -45493,7 +46034,8 @@ ${body}` : body);
     try {
       const params = state.runtimeId ? { text: text3, session_id: state.runtimeId } : { text: text3, profile: String(bot?.name || "default") };
       const res = await deps.requestForBot(bot, "complete.slash", params);
-      return { items: Array.isArray(res?.items) ? res.items : [], replaceFrom: Number.isFinite(res?.replace_from) ? res.replace_from : 0 };
+      const items = Array.isArray(res?.items) ? res.items : [];
+      return { items: btwServed ? items : withoutBtw(items), replaceFrom: Number.isFinite(res?.replace_from) ? res.replace_from : 0 };
     } catch {
       return { items: [], replaceFrom: 0 };
     }
@@ -45950,6 +46492,7 @@ ${body}` : body);
       holdFiles(files, -1);
       sendsInFlight -= 1;
       maybeFinishRetire();
+      if (heldIntents.length) queueIntentPump();
     }
   }
   function settleReceipt(clientId, payload, status, files) {
@@ -45969,35 +46512,229 @@ ${body}` : body);
   async function send(text3, attachments = []) {
     return (await sendDraft(text3, attachments)).ok;
   }
-  async function sendIntent(text3) {
+  async function sendIntent(text3, hooks = {}) {
     const clean = String(text3 || "").trim();
     if (!clean) return { ok: false, error: "Nothing to send" };
     if (clean.length > 500) return { ok: false, error: "Too long" };
+    const problem = intentTextProblem(clean);
+    if (problem) return { ok: false, error: problem };
     if (!state.storedId || disposed) return { ok: false, error: "This chat is closed" };
-    const payload = { submissionId: newSubmissionId(), legacy: false, params: null, extra: { display_kind: "hidden" } };
-    const mark = () => void 0;
-    const busyAtSubmit = state.chat.busy;
+    return new Promise((resolve) => {
+      const entry = { text: clean, hooks: hooks || {}, resolve, held: false, cancelHold: null, deadline: now() + INTENT_HOLD_MAX_MS };
+      heldIntents.push(entry);
+      pumpIntents();
+    });
+  }
+  const intentBlocked = () => state.chat.busy || Boolean(intentInFlight) || sendsInFlight > 0;
+  function queueIntentPump() {
+    if (intentPumpQueued) return;
+    intentPumpQueued = true;
+    Promise.resolve().then(() => {
+      intentPumpQueued = false;
+      pumpIntents();
+    });
+  }
+  function dropIntent(entry, result) {
+    const at = heldIntents.indexOf(entry);
+    if (at >= 0) heldIntents.splice(at, 1);
+    entry.cancelHold?.();
+    entry.cancelHold = null;
+    entry.resolve(result);
+  }
+  const INTENT_EXPIRED = { ok: false, error: "the bot was still busy after 10 minutes" };
+  function intentExpired(entry) {
+    if (now() < entry.deadline) return false;
+    dropIntent(entry, INTENT_EXPIRED);
+    return true;
+  }
+  function holdIntent(entry) {
+    if (intentExpired(entry)) return;
+    if (!entry.cancelHold) {
+      entry.cancelHold = setTimer2(function intentHoldExpired() {
+        entry.cancelHold = null;
+        if (heldIntents.includes(entry)) dropIntent(entry, INTENT_EXPIRED);
+      }, Math.max(0, entry.deadline - now()));
+    }
+    if (entry.held) return;
+    entry.held = true;
+    if (entry.dispatched) return;
     try {
-      let runtimeId = await attach();
+      entry.hooks.onHeld?.(() => {
+        if (heldIntents.includes(entry)) dropIntent(entry, { ok: false, error: "Dismissed", dismissed: true });
+      });
+    } catch {
+    }
+  }
+  function scheduleIdleRecheck() {
+    if (idleRecheckCancel || disposed || !heldIntents.length) return;
+    const delay = idleRecheckDelay;
+    idleRecheckDelay = Math.min(idleRecheckDelay * 2, INTENT_IDLE_RECHECK_MAX_MS);
+    idleRecheckCancel = setTimer2(function intentIdleRecheck() {
+      idleRecheckCancel = null;
+      pumpIntents();
+    }, delay);
+  }
+  function resetIdleRecheck() {
+    idleRecheckCancel?.();
+    idleRecheckCancel = null;
+    idleRecheckDelay = INTENT_IDLE_RECHECK_MS;
+  }
+  function pumpIntents() {
+    if (disposed) {
+      for (const entry2 of [...heldIntents]) dropIntent(entry2, { ok: false, error: "This chat is closed" });
+      return;
+    }
+    if (!heldIntents.length) return resetIdleRecheck();
+    if (intentBlocked()) {
+      for (const entry2 of heldIntents) if (entry2 !== intentInFlight) holdIntent(entry2);
+      return;
+    }
+    if (idleRecheckCancel) return;
+    const entry = heldIntents[0];
+    intentInFlight = entry;
+    void submitIntent(entry).finally(() => {
+      intentInFlight = null;
+      if (heldIntents.length) queueIntentPump();
+    });
+  }
+  async function serverIdle(runtimeId) {
+    try {
+      const res = await deps.requestForBot(bot, "session.active_list", { profile: String(bot?.name || "default"), current_session_id: runtimeId });
+      if (!Array.isArray(res?.sessions)) return false;
+      const item = res.sessions.find((entry) => String(entry?.id || "") === runtimeId);
+      if (item && String(item.status || "") !== "idle") return false;
+    } catch (error) {
+      if (!looksUnsupported(error)) return false;
+    }
+    if (disposed || runtimeId !== state.runtimeId) return false;
+    let snap;
+    try {
+      snap = await deps.requestForBot(bot, "session.resume", resumeParams(false), { timeoutMs: RESUME_TIMEOUT_MS });
+    } catch {
+      return false;
+    }
+    if (disposed || runtimeId !== state.runtimeId) return false;
+    if (String(snap?.session_id || "") !== runtimeId) {
+      void reconcile({ snapshot: true });
+      return false;
+    }
+    if (snap?.running || snap?.info?.running || snap?.queued) return false;
+    return !snap?.status || String(snap.status) === "idle";
+  }
+  async function submitIntent(entry) {
+    entry.payload = entry.payload || { submissionId: newSubmissionId(), legacy: false, params: null, extra: { display_kind: "hidden", queued: true } };
+    const payload = entry.payload;
+    const mark = () => void 0;
+    const stillHeld = () => heldIntents.includes(entry);
+    const busyHere = () => state.chat.busy || sendsInFlight > 0;
+    try {
+      const runtimeId = await attach();
+      if (disposed || !stillHeld()) return;
+      if (busyHere()) return holdIntent(entry);
+      const idle = await serverIdle(runtimeId);
+      if (disposed || !stillHeld()) return;
+      if (busyHere()) return holdIntent(entry);
+      if (!idle || runtimeId !== state.runtimeId) {
+        holdIntent(entry);
+        return scheduleIdleRecheck();
+      }
+      if (intentExpired(entry)) return;
+      heldIntents.splice(heldIntents.indexOf(entry), 1);
+      if (!entry.dispatched) {
+        entry.dispatched = true;
+        try {
+          entry.hooks.onDispatch?.();
+        } catch {
+        }
+      }
+      const endsBefore = turnEnds;
       let receipt;
       try {
-        receipt = await submitOnce(runtimeId, clean, [], mark, payload);
+        receipt = await submitOnce(runtimeId, entry.text, [], mark, payload);
       } catch (error) {
-        if (!isRuntimeNotFoundRefusal(error)) throw error;
+        if (!isRuntimeNotFoundRefusal(error) || entry.reattached) throw error;
+        entry.reattached = true;
         dropRuntime();
-        runtimeId = await attach();
-        receipt = await submitOnce(runtimeId, clean, [], mark, payload);
+        if (disposed) throw new Error("This chat is closed");
+        heldIntents.unshift(entry);
+        return;
       }
+      entry.cancelHold?.();
+      entry.cancelHold = null;
+      idleRecheckDelay = INTENT_IDLE_RECHECK_MS;
       const status = String(receipt?.status || "");
-      const startsNow = status === "queued" && !busyAtSubmit && Boolean(receipt?.submission_id || receipt?.admission_id);
-      if (status === "streaming" || status === "started" || !status || startsNow) {
+      const canonical2 = Boolean(receipt?.submission_id || receipt?.admission_id) && !receipt?.legacyAccepted;
+      const startsNow = status === "streaming" || status === "started" || !status || status === "queued" && canonical2;
+      if (startsNow && !state.chat.busy && turnEnds === endsBefore) {
         set((s) => ({ chat: { ...s.chat, busy: true } }));
         onTurnStarted();
       }
-      return { ok: true, status };
+      const key = intentTurnKey(receipt, payload, canonical2);
+      const ended = status === "terminal" || status === "unknown" ? Promise.resolve(status === "terminal") : key ? turnEndWait(runtimeId, endsBefore, key) : null;
+      entry.resolve({ ok: true, status, ...ended ? { ended } : {}, onTurnEnd });
     } catch (error) {
-      return { ok: false, error: String(error?.message || error) };
+      dropIntent(entry, { ok: false, error: String(error?.message || error) });
     }
+  }
+  function intentTurnKey(receipt, payload, canonical2) {
+    if (canonical2 && payload?.submissionId) return { submissionId: String(payload.submissionId) };
+    const row = receipt?.user_row_id;
+    return Number.isInteger(row) ? { row } : null;
+  }
+  function turnIdentity(payload) {
+    const persisted = payload?.persisted_turn;
+    if (!persisted || typeof persisted !== "object") return null;
+    const submissionId = typeof persisted.submission_id === "string" ? persisted.submission_id : "";
+    const rows = [persisted.user_row_id, ...Array.isArray(persisted.user_row_ids) ? persisted.user_row_ids : []].filter(Number.isInteger);
+    return { submissionId, rows };
+  }
+  function turnVerdict(key, ident) {
+    if (key.submissionId) return !ident?.submissionId ? "unknown" : ident.submissionId === key.submissionId ? "mine" : "other";
+    return !ident?.rows?.length ? "unknown" : ident.rows.includes(key.row) ? "mine" : "other";
+  }
+  function turnEndWait(runtimeId, from, key) {
+    for (const end of recentEnds) {
+      if (end.n <= from) continue;
+      if (end.runtimeId !== runtimeId) return Promise.resolve(false);
+      const verdict = turnVerdict(key, end.ident);
+      if (verdict === "mine") return Promise.resolve(end.ok);
+      if (verdict === "unknown") return Promise.resolve("unknown");
+    }
+    return new Promise((resolve) => {
+      turnWaits.add({ runtimeId, key, resolve });
+    });
+  }
+  function noteTurnEnd(ok, ident = null) {
+    resetIdleRecheck();
+    turnEnds += 1;
+    recentEnds.push({ n: turnEnds, ok, ident, runtimeId: state.runtimeId });
+    if (recentEnds.length > 8) recentEnds.shift();
+    for (const wait of [...turnWaits]) {
+      if (wait.runtimeId !== state.runtimeId) {
+        turnWaits.delete(wait);
+        wait.resolve(false);
+        continue;
+      }
+      const verdict = turnVerdict(wait.key, ident);
+      if (verdict === "other") continue;
+      turnWaits.delete(wait);
+      wait.resolve(verdict === "mine" ? ok : "unknown");
+    }
+    for (const listener of [...turnEndListeners]) {
+      try {
+        listener(ok);
+      } catch {
+      }
+    }
+  }
+  function onTurnEnd(listener) {
+    if (disposed || typeof listener !== "function") return () => void 0;
+    turnEndListeners.add(listener);
+    return () => turnEndListeners.delete(listener);
+  }
+  function failTurnWaits() {
+    for (const wait of [...turnWaits]) wait.resolve(false);
+    turnWaits.clear();
   }
   function foundIn(tail, payload) {
     return tail.some((row, index) => row?.role === "user" && !payload.knownIds.has(rowIdentity(row, index)) && rowText(row).trim() === payload.body.trim());
@@ -46145,6 +46882,11 @@ ${body}` : body);
     retireCancel = null;
     for (const cancel of deliveryChecks.values()) cancel();
     deliveryChecks.clear();
+    for (const entry of [...heldIntents]) dropIntent(entry, { ok: false, error: "This chat is closed" });
+    idleRecheckCancel?.();
+    idleRecheckCancel = null;
+    failTurnWaits();
+    turnEndListeners.clear();
     payloads.clear();
     sends.clear();
     const runtimeId = state.runtimeId;
@@ -46201,6 +46943,7 @@ ${body}` : body);
     completeSlash: guard(completeSlash, () => Promise.resolve({ items: [], replaceFrom: 0 })),
     pluginRequest: guard(pluginRequest, rejected),
     sendIntent: guard(sendIntent, notDone),
+    dismissAside,
     answerPrompt: guard(answerPrompt, notDone),
     pickClarify,
     pageClarify,
@@ -46513,67 +47256,6 @@ function activityLabel(chat, showWork) {
   if (last?.kind === "assistant" && last.streaming) return showWork || last.text ? "" : "Thinking";
   if (last?.kind === "approval" && last.status === "pending") return "";
   return "Thinking";
-}
-
-// src/core/activity.js
-function botActivitySession(bot) {
-  const preferred = bot?.canonical_session;
-  const last = bot?.last_session;
-  if (!preferred || !last) return preferred || last || null;
-  return (preferred.last_active || 0) >= (last.last_active || 0) ? preferred : last;
-}
-function botCanonicalSessionId(bot) {
-  return bot?.canonical_session?.resolved_id ?? bot?.canonical_session?.id ?? null;
-}
-function createActivityTracker(deps) {
-  const watermarks = /* @__PURE__ */ new Map();
-  const lastToasted = /* @__PURE__ */ new Map();
-  let seeded = false;
-  function track(roster) {
-    const list = Array.isArray(roster) ? roster : [];
-    if (!list.length) return;
-    const seeding = !seeded;
-    seeded = true;
-    for (const bot of list) {
-      const key = rowKey(bot);
-      const activity2 = botActivitySession(bot);
-      const ts = Number(activity2?.last_active || 0);
-      const seen = watermarks.has(key);
-      const prev = seen ? watermarks.get(key) : 0;
-      watermarks.set(key, Math.max(prev, ts));
-      if (seeding || !seen || ts <= prev) {
-        lastToasted.set(key, String(activity2?.preview || "").trim());
-        continue;
-      }
-      if (deps.selectedKey() === key) {
-        deps.readOpen?.(bot);
-        deps.refreshOpen?.(bot);
-        continue;
-      }
-      if (isSilenceReply(String(activity2?.preview || ""))) continue;
-      const canonical2 = botCanonicalSessionId(bot);
-      if (canonical2) deps.markUnread?.(canonical2, bot.name);
-      if (deps.isHidden?.(bot)) continue;
-      const preview = String(activity2?.preview || "").trim();
-      if (lastToasted.get(key) === preview) continue;
-      lastToasted.set(key, preview);
-      if (deps.toastsEnabled?.()) {
-        const label = deps.label ? deps.label(bot) : String(bot.name);
-        const inbound = /^Message from/i.test(preview);
-        deps.notify?.({
-          kind: "info",
-          title: inbound ? `🤖 New message for ${label}` : `${label} has new activity`,
-          message: preview.slice(0, 140) || "Open the chat to see it."
-        });
-      }
-    }
-  }
-  function reseed() {
-    seeded = false;
-    watermarks.clear();
-    lastToasted.clear();
-  }
-  return { track, reseed };
 }
 
 // src/core/ownership.js
@@ -47036,7 +47718,8 @@ function normalizeEntry(raw) {
     updatedAt,
     ...seenAt ? { seenAt } : {},
     ...latestAt ? { latestAt } : {},
-    ...latestSource ? { latestSource } : {}
+    ...latestSource ? { latestSource } : {},
+    ...raw.manualUnread === true ? { manualUnread: true } : {}
   };
 }
 function loadUnreadStore(saved) {
@@ -47059,6 +47742,7 @@ function pruneUnreadStore(store) {
 }
 function isEntryUnread(entry) {
   if (!entry || typeof entry !== "object") return false;
+  if (entry.manualUnread === true) return true;
   const latestTip = String(entry.latestTipId || "");
   const seenTip = String(entry.seenTipId || "");
   const latestCount = finiteCount(entry.latestCount);
@@ -47089,7 +47773,7 @@ function isBotUnread(store, bot, sources = [], ownership2 = null) {
 function sameEntry(a2, b2) {
   if (a2 === b2) return true;
   if (!a2 || !b2) return false;
-  return a2.seenCount === b2.seenCount && a2.seenTipId === b2.seenTipId && a2.latestCount === b2.latestCount && a2.latestTipId === b2.latestTipId && (a2.seenAt || 0) === (b2.seenAt || 0) && (a2.latestAt || 0) === (b2.latestAt || 0) && (a2.latestSource || "") === (b2.latestSource || "");
+  return a2.seenCount === b2.seenCount && a2.seenTipId === b2.seenTipId && a2.latestCount === b2.latestCount && a2.latestTipId === b2.latestTipId && (a2.seenAt || 0) === (b2.seenAt || 0) && (a2.latestAt || 0) === (b2.latestAt || 0) && (a2.latestSource || "") === (b2.latestSource || "") && Boolean(a2.manualUnread) === Boolean(b2.manualUnread);
 }
 function observeBot(store, key, activity2, { now = Date.now(), migrateFrom = "" } = {}) {
   if (!key || !activity2) return { store, changed: false };
@@ -47177,6 +47861,10 @@ function observeBot(store, key, activity2, { now = Date.now(), migrateFrom = "" 
     };
     if (!migrated && sameEntry(prev, entry) && !(migrateFrom && base4[migrateFrom])) return { store, changed: false };
   }
+  if (prev?.manualUnread === true && entry.manualUnread !== true) {
+    entry = { ...entry, manualUnread: true };
+    if (!migrated && sameEntry(prev, entry) && !(migrateFrom && base4[migrateFrom])) return { store, changed: false };
+  }
   const next = { ...base4, [key]: entry };
   if (migrateFrom && migrateFrom !== key) delete next[migrateFrom];
   return { store: pruneUnreadStore(next), changed: true };
@@ -47229,6 +47917,54 @@ function markBotSeen(store, bot, sources = [], presentation = null, { now = Date
   };
   if (!migrateFrom && sameEntry(prev, entry)) return { store, changed: false };
   const next = { ...store, [key]: entry };
+  if (migrateFrom) delete next[migrateFrom];
+  return { store: pruneUnreadStore(next), changed: true };
+}
+function keysFor(store, bot, sources, ownership2) {
+  const key = unreadBotKey(bot, sources, ownership2);
+  const raw = rawConnectionKey(bot);
+  return { key, migrateFrom: raw && raw !== key && store[raw] ? raw : "" };
+}
+function markBotRead(store, bot, sources = [], { now = Date.now(), ownership: ownership2 = null } = {}) {
+  const { key, migrateFrom } = keysFor(store, bot, sources, ownership2);
+  if (!key) return { store, changed: false };
+  const prev = store[key] || (migrateFrom ? store[migrateFrom] : null);
+  if (!prev) return { store, changed: false };
+  const latestAt = storedMs(prev.latestAt);
+  const seenAt = Math.max(storedMs(prev.seenAt), latestAt);
+  const entry = {
+    seenCount: finiteCount(prev.latestCount),
+    seenTipId: String(prev.latestTipId || ""),
+    latestCount: finiteCount(prev.latestCount),
+    latestTipId: String(prev.latestTipId || ""),
+    updatedAt: now,
+    ...seenAt ? { seenAt } : {},
+    ...latestAt ? { latestAt } : {},
+    ...prev.latestSource ? { latestSource: prev.latestSource } : {}
+  };
+  if (!migrateFrom && sameEntry(prev, entry)) return { store, changed: false };
+  const next = { ...store, [key]: entry };
+  if (migrateFrom) delete next[migrateFrom];
+  return { store: pruneUnreadStore(next), changed: true };
+}
+function markBotUnread(store, bot, sources = [], { now = Date.now(), ownership: ownership2 = null } = {}) {
+  const { key, migrateFrom } = keysFor(store, bot, sources, ownership2);
+  if (!key) return { store, changed: false };
+  let prev = store[key] || (migrateFrom ? store[migrateFrom] : null);
+  if (!prev) {
+    const activity2 = extractBotActivity(bot);
+    prev = {
+      seenCount: activity2 ? activity2.count : null,
+      seenTipId: activity2 ? activity2.tipId : "",
+      latestCount: activity2 ? activity2.count : null,
+      latestTipId: activity2 ? activity2.tipId : "",
+      updatedAt: now,
+      ...activity2?.at ? { seenAt: activity2.at, latestAt: activity2.at } : {},
+      ...activity2 ? { latestSource: activity2.isCanonical ? "canonical" : "last" } : {}
+    };
+  }
+  if (prev.manualUnread === true && !migrateFrom && store[key]) return { store, changed: false };
+  const next = { ...store, [key]: { ...prev, updatedAt: now, manualUnread: true } };
   if (migrateFrom) delete next[migrateFrom];
   return { store: pruneUnreadStore(next), changed: true };
 }
@@ -48703,6 +49439,24 @@ function skillRowAction(row, profile) {
   if (!p || !n) return { kind: "none", note: "This name can't be shown as a safe command; install it from Hermes's own Skills page." };
   return { kind: "command", command: `hermes -p ${p} skills install ${n}`, note: SKILL_BARE_NOTE };
 }
+var PROMPT_CHAT_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+var PROMPT_PROFILE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+function refreshPromptsArgv(profile, chatId) {
+  const p = String(profile || "");
+  const id = String(chatId || "");
+  if (!PROMPT_PROFILE.test(p) || !PROMPT_CHAT_ID.test(id)) return null;
+  return ["--profile", p, "sessions", "refresh-prompts", "--session", id, "--json"];
+}
+async function refreshChatPrompt(request2, bot, { chatId, profile } = {}) {
+  const argv = refreshPromptsArgv(profile, chatId);
+  if (!argv) return "skipped";
+  try {
+    const result = await request2(bot, "cli.exec", { argv, timeout: 30 });
+    return result && result.blocked !== true && result.code === 0 ? "refreshed" : "skipped";
+  } catch {
+    return "skipped";
+  }
+}
 
 // src/core/profileOps.js
 var NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -49231,6 +49985,9 @@ var roster2 = {
   metaWrites: createStore({}),
   /** R15: roster key -> {reason, at, message}. */
   attention: createStore({}),
+  /** R16: roster key -> { since } for bots whose chat (not open here) the
+   *  gateway lists as waiting on the person (core/waiting.js). */
+  waiting: createStore({}),
   /** R9: a roster re-read in flight. */
   retrying: createStore(false),
   /** Which dialog is open (one at a time). */
@@ -49553,6 +50310,11 @@ var confirmAsker = null;
 function setConfirmAsker(fn) {
   confirmAsker = fn;
 }
+function botChatIdForPrompt(bot) {
+  const open = app.chat.get();
+  if (open?.bot && rowKey(open.bot) === rowKey(bot) && open.storedId) return String(open.storedId);
+  return String(bot?.canonical_session?.id || bot?.canonical_session?.resolved_id || "");
+}
 async function saveAdvanced(bot, state) {
   const rows = app.roster.get().rows;
   let injected = Boolean(app.roster.get().protocolInjected);
@@ -49567,6 +50329,9 @@ async function saveAdvanced(bot, state) {
     confirm: confirmAsker || void 0
   });
   invalidateRoster();
+  if (state?.dirtySoul && res?.applied?.soul === true) {
+    void refreshChatPrompt(request, bot, { chatId: botChatIdForPrompt(bot), profile: backendTargetProfile(botConnectionRoute(bot), bot.name) });
+  }
   if (state?.dirtyModel) {
     if (res?.applied?.model === true) setBotModel(bot, { provider: String(state.provider || "").trim(), model: String(state.model || "").trim() });
     else void loadBotModel(bot, { force: true });
@@ -51374,6 +52139,33 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
 .gbo-preview-ask-prompt { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--color-text-primary); }
 .gbo-preview-ask-actions { display: flex; gap: 8px; flex: none; }
 .gbo-preview-ask-actions .gbo-pill-btn { height: 30px; }
+/* A /btw side answer: dashed, apart from the chat, never in its history. */
+.gbo-aside {
+  display: flex; flex-direction: column; gap: 8px; max-width: 100%; padding: 10px 14px 12px;
+  border: 1px dashed var(--color-border-secondary, var(--color-border-tertiary)); border-radius: 14px;
+  font-size: 14px; line-height: 20px;
+}
+.gbo-aside-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gbo-aside-title { font-weight: 600; font-family: var(--font-mono, ui-monospace, monospace); font-size: 13px; }
+.gbo-aside-sub { flex: 1 1 auto; min-width: 0; color: var(--color-text-tertiary); font-size: 12px; }
+.gbo-aside-close { flex: none; width: 24px; height: 24px; }
+.gbo-aside-question { color: var(--color-text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.gbo-aside-rule { height: 1px; background: var(--color-border-tertiary); }
+.gbo-aside-text { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--color-text-primary); user-select: text; }
+.gbo-aside-note { font-size: 11.5px; line-height: 16px; color: var(--color-text-tertiary); }
+/* After a widget's Send: what was sent, and how the page is getting on. */
+.gbo-preview-sent {
+  display: flex; align-items: baseline; gap: 12px; min-width: 0; padding: 0 14px;
+  font-size: 12px; line-height: 16px; color: var(--color-text-tertiary);
+}
+.gbo-preview-sent-words { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.gbo-preview-sent-state { flex: none; white-space: nowrap; }
+.gbo-preview-sent-state.is-updating { animation: gbo-preview-sent-pulse 1.4s ease-in-out infinite; }
+.gbo-preview-sent-state.is-waiting { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.gbo-preview-sent-dismiss { flex: none; }
+@keyframes gbo-preview-sent-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .gbo-preview-sent-state.is-updating { animation: none; } }
+.gbo-preview-wrap > .gbo-card-error { padding: 0 14px; }
 /* A card row whose message differs from its label shows the message too. */
 .gbo-ask-label.is-stacked { display: flex; flex-direction: column; }
 .gbo-ask-send {
@@ -51774,6 +52566,9 @@ var ROSTER_CSS = (
   background: var(--gbo-ring); color: #fff; font: 600 10px/15px var(--gbo-font);
 }
 .gbo-attn { width: 14px; height: 14px; flex: none; color: var(--gbo-warning); }
+/* A bot blocked on the person: "Waiting for …" in place of its last message
+   (one line, cut with an ellipsis like any preview; the amber dot stays). */
+.gbo-row-preview.is-waiting { color: var(--gbo-warning); font-weight: 500; }
 .gbo-row-flag { width: 11px; height: 11px; flex: none; color: var(--gbo-faint-fg); }
 .gbo-hidden-head { border-top: 1px solid var(--gbo-border); margin-top: 6px; }
 .gbo-row.is-hidden { opacity: .6; }
@@ -52573,6 +53368,7 @@ function paneVisibleOrUnknown(paneId) {
 }
 function checkChatSeen(paneId, chatState) {
   if (!app.enabled.get() || !chatState || chatState.checking) return;
+  if (chatState.bot && unreadHolds.has(rowKey(chatState.bot))) return;
   const phase = chatState.phase;
   if (phase !== "ready" && phase !== "no-chat") return;
   const fresh = chatState.freshHistory;
@@ -52597,6 +53393,36 @@ function checkChatSeen(paneId, chatState) {
 function recheckAllChatsSeen() {
   if (controller) checkChatSeen(MAIN_PANE_ID, controller.get());
   for (const [id, tab] of tabs) checkChatSeen(`plugin-workspace:${id}`, tab.controller.get());
+}
+var unreadHolds = /* @__PURE__ */ new Set();
+function saveUnread(next) {
+  roster2.unread.set(next);
+  storageSet2(UNREAD_STORE_KEY, next);
+}
+function openChatKeys() {
+  const keys2 = /* @__PURE__ */ new Set();
+  if (controller) keys2.add(controllerKey);
+  for (const tab of tabs.values()) {
+    const bot = tab.controller?.get?.()?.bot;
+    if (bot) keys2.add(rowKey(bot));
+  }
+  return keys2;
+}
+function markBotReadNow(bot) {
+  const target = freshBot(bot) || bot;
+  unreadHolds.delete(rowKey(target));
+  const roster = app.roster.get();
+  const { store: next, changed } = markBotRead(roster2.unread.get(), target, roster.sources, { ownership });
+  if (changed) saveUnread(next);
+}
+function markBotUnreadNow(bot) {
+  const target = freshBot(bot) || bot;
+  const roster = app.roster.get();
+  if (!unreadBotKey(target, roster.sources, ownership)) return;
+  const key = rowKey(target);
+  if (openChatKeys().has(key)) unreadHolds.add(key);
+  const { store: next, changed } = markBotUnread(roster2.unread.get(), target, roster.sources, { ownership });
+  if (changed) saveUnread(next);
 }
 function botIsUnread(bot, unread, sources) {
   return isBotUnread(unread, bot, sources, ownership);
@@ -52651,6 +53477,29 @@ var ownReadWanted = true;
 var UNION_LANE = "*union";
 var lastSeenVisible = true;
 var idleRotation = createIdleRotation();
+var waitingTracker = createWaitingTracker({
+  keyOf: (bot) => rowKey(bot),
+  request: (bot) => {
+    if (!requestForBot) return Promise.reject(new Error("not started"));
+    return requestForBot(bot, "session.active_list", { profile: String(bot?.name || "default") });
+  },
+  set: (next) => roster2.waiting.set(next)
+});
+function waitingBotsByLane() {
+  const byLane = /* @__PURE__ */ new Map();
+  const rows = app.roster.get().rows || [];
+  waitingTracker.prune(rows.map((bot) => rowKey(bot)));
+  for (const bot of rows) {
+    const key = rowKey(bot);
+    if (!bot || bot.ghost || controller && key === controllerKey) continue;
+    if (!botSourceStatus(bot).available) continue;
+    const lane = botLane(bot);
+    const list = byLane.get(lane) || [];
+    list.push(bot);
+    byLane.set(lane, list);
+  }
+  return byLane;
+}
 function noteVisibility() {
   const visible2 = isVisible();
   if (visible2 && !lastSeenVisible) polls.resume();
@@ -52679,6 +53528,9 @@ function pumpPolls() {
   }
   for (const [chatLane, chats] of idleChatsByLane()) {
     after(polls.run(chatLane, "idle", IDLE_REFRESH_MS, (live) => idleRotation.pass(chatLane, chats, live, isVisible)));
+  }
+  for (const [waitLane, bots] of waitingBotsByLane()) {
+    after(polls.run(waitLane, "waiting", WAITING_POLL_MS, (live) => waitingTracker.pass(waitLane, bots, live)));
   }
 }
 function idleChatsByLane() {
@@ -52866,6 +53718,7 @@ function disposeController({ hard = false } = {}) {
 function adopt(next, key) {
   controllerKey = key;
   controller = next;
+  waitingTracker.forget(key);
   offController = next.subscribe((state2) => {
     app.chat.set(state2);
     checkChatSeen(MAIN_PANE_ID, state2);
@@ -52882,6 +53735,7 @@ function holdsOtherChat(chat, storedId) {
 var orphanedChats = /* @__PURE__ */ new Set();
 function selectBot(bot, { openWorkspace = true, session = "" } = {}) {
   const key = rowKey(bot);
+  unreadHolds.delete(key);
   if (key !== app.selectedKey.get()) app.drawerOpen.set(false);
   app.selectedKey.set(key);
   storageSet2("selected", key);
@@ -53622,6 +54476,7 @@ function disable() {
   pollEpoch += 1;
   polls.reset();
   idleRotation.reset();
+  waitingTracker.reset();
   supersedeReads();
   activity.reseed();
   activityPaused = false;
@@ -56116,6 +56971,10 @@ var IconSettings = () => /* @__PURE__ */ jsxs5("svg", { ...base2, children: [
   /* @__PURE__ */ jsx6("path", { d: "M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-2.7-1.1l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0-1.1-2.7H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.1-2.7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 2.7-1.1V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 2.7 1.1l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0 1.1 2.7H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1Z" })
 ] });
 var IconCheck = () => /* @__PURE__ */ jsx6("svg", { ...base2, strokeWidth: 2.2, children: /* @__PURE__ */ jsx6("path", { d: "m5 12.5 4.5 4.5L19 7.5" }) });
+var IconDot = () => /* @__PURE__ */ jsxs5("svg", { ...base2, children: [
+  /* @__PURE__ */ jsx6("path", { d: "M20 12a8 8 0 0 1-11.6 7.1L4 20l.9-4.4A8 8 0 1 1 20 12Z" }),
+  /* @__PURE__ */ jsx6("circle", { cx: "12", cy: "12", r: "2.2", fill: "currentColor", stroke: "none" })
+] });
 var IconFolder = () => /* @__PURE__ */ jsx6("svg", { ...base2, children: /* @__PURE__ */ jsx6("path", { d: "M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" }) });
 
 // src/ui/kit.tsx
@@ -56574,7 +57433,30 @@ function themeFor(el, given) {
   };
 }
 var frameSeq = 0;
-function PreviewFrame({ html, name, startHeight, scope }) {
+var SENT_LINE_MAX_MS = 10 * 6e4;
+function SentLineView({ line, botName, onDismiss }) {
+  const words = sentLineWords(line.words);
+  const state = sentLineState(line, botName);
+  const waiting = line.status === "waiting";
+  const unsent = waiting || line.status === "sending";
+  return /* @__PURE__ */ jsxs7("div", { className: "gbo-preview-sent", role: "status", "aria-label": `${waiting ? "Not sent yet" : unsent ? "Sending" : "Sent"} ${words}${state && line.status !== "sending" ? `, ${state.replace("…", "").toLowerCase()}` : ""}`, children: [
+    /* @__PURE__ */ jsxs7("span", { className: "gbo-preview-sent-words", title: line.words, children: [
+      unsent ? "" : "Sent ",
+      "“",
+      words,
+      "”"
+    ] }),
+    state ? /* @__PURE__ */ jsx8("span", { className: `gbo-preview-sent-state${state === "Updated" ? " is-done" : waiting ? " is-waiting" : " is-updating"}`, children: state }) : null,
+    waiting && onDismiss ? /* @__PURE__ */ jsx8("button", { type: "button", className: "gbo-pill-btn gbo-preview-sent-dismiss", onClick: onDismiss, children: "Dismiss" }) : null
+  ] });
+}
+function PreviewFrame({
+  html,
+  name,
+  startHeight,
+  scope,
+  reread
+}) {
   const wrap = React7.useRef(null);
   const frame = React7.useRef(null);
   const token = React7.useMemo(() => `gbo-${Date.now().toString(36)}-${frameSeq += 1}-${Math.random().toString(36).slice(2, 10)}`, []);
@@ -56587,15 +57469,136 @@ function PreviewFrame({ html, name, startHeight, scope }) {
   const changedAt = React7.useRef(0);
   const [pending, setPending] = React7.useState(null);
   const pendingRef = React7.useRef(null);
+  const [line, setLine] = React7.useState(null);
+  const [sendError, setSendError] = React7.useState("");
+  const lineRef = React7.useRef(null);
+  const sendSeq = React7.useRef(0);
+  const cancelHeld = React7.useRef(null);
+  const followTimer = React7.useRef(0);
+  const followEnds = React7.useRef(null);
+  const stopFollowTimer = () => {
+    if (followTimer.current) timers().clearTimeout(followTimer.current);
+    followTimer.current = 0;
+    followEnds.current?.();
+    followEnds.current = null;
+  };
+  const rereadRef = useLatest(reread);
+  const putLine = (next) => {
+    lineRef.current = next;
+    setLine(next);
+  };
+  React7.useEffect(
+    () => () => {
+      sendSeq.current += 1;
+      stopFollowTimer();
+      cancelHeld.current?.();
+    },
+    []
+  );
+  const followUnnamed = (seq, words, onTurnEnd, readNow) => {
+    const mine = () => sendSeq.current === seq;
+    putLine(startSentLine(words, "sent"));
+    const read = () => {
+      if (mine()) void rereadRef.current?.()?.catch?.(() => void 0);
+    };
+    if (readNow) read();
+    if (!onTurnEnd || followEnds.current) return;
+    followEnds.current = onTurnEnd(() => read());
+    if (!followTimer.current) {
+      const timer = timers().setTimeout(() => {
+        if (followTimer.current === timer) stopFollowTimer();
+      }, SENT_LINE_MAX_MS);
+      followTimer.current = timer;
+    }
+  };
+  const followTurn = (seq, words, result) => {
+    const mine = () => sendSeq.current === seq;
+    const ended = result.ended;
+    stopFollowTimer();
+    if (!ended) {
+      if (result.onTurnEnd) return followUnnamed(seq, words, result.onTurnEnd, false);
+      return putLine(startSentLine(words, "failed"));
+    }
+    putLine(startSentLine(words, "updating"));
+    let settled = false;
+    const timer = timers().setTimeout(() => {
+      if (followTimer.current === timer) stopFollowTimer();
+      if (settled || !mine()) return;
+      settled = true;
+      putLine(startSentLine(words, "failed"));
+    }, SENT_LINE_MAX_MS);
+    followTimer.current = timer;
+    void ended.then(
+      (ok) => {
+        if (settled || !mine()) return;
+        settled = true;
+        if (ok === "unknown") return followUnnamed(seq, words, result.onTurnEnd, true);
+        if (followTimer.current === timer) stopFollowTimer();
+        if (!ok) return putLine(startSentLine(words, "failed"));
+        putLine(startSentLine(words, "reading"));
+        const read = rereadRef.current;
+        void (read ? read() : Promise.resolve(false)).then(
+          (done) => mine() && putLine(startSentLine(words, done ? "updated" : "failed")),
+          () => mine() && putLine(startSentLine(words, "failed"))
+        );
+      },
+      () => {
+        if (settled || !mine()) return;
+        settled = true;
+        if (followTimer.current === timer) stopFollowTimer();
+        putLine(startSentLine(words, "failed"));
+      }
+    );
+  };
   const sendFromFrame = React7.useCallback(
     (prompt, reply) => {
-      void scope.sendIntent(prompt).then(
-        (result) => reply(result.ok ? { ok: true } : { ok: false, error: "undelivered" }),
-        () => reply({ ok: false, error: "undelivered" })
+      setSendError("");
+      cancelHeld.current?.();
+      cancelHeld.current = null;
+      const seq = sendSeq.current += 1;
+      stopFollowTimer();
+      const mine = () => sendSeq.current === seq;
+      putLine(startSentLine(prompt, "sending"));
+      const onHeld = (cancel) => {
+        if (!mine()) return cancel();
+        cancelHeld.current = cancel;
+        putLine(startSentLine(prompt, "waiting"));
+      };
+      const onDispatch = () => {
+        if (!mine()) return;
+        cancelHeld.current = null;
+        putLine(startSentLine(prompt, "sending"));
+      };
+      void scope.sendIntent(prompt, { onHeld, onDispatch }).then(
+        (result) => {
+          if (mine()) cancelHeld.current = null;
+          if (result.ok) {
+            if (mine()) followTurn(seq, prompt, result);
+            return reply({ ok: true });
+          }
+          if (mine()) {
+            putLine(null);
+            if (!result.dismissed) setSendError(!result.error ? "Not sent" : /^Not sent\b/.test(result.error) ? result.error : `Not sent: ${result.error}`);
+          }
+          reply({ ok: false, error: result.dismissed ? "dismissed" : "undelivered" });
+        },
+        () => {
+          if (!mine()) return reply({ ok: false, error: "undelivered" });
+          cancelHeld.current = null;
+          putLine(null);
+          setSendError("Not sent");
+          reply({ ok: false, error: "undelivered" });
+        }
       );
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [scope]
   );
+  const dismissHeld = () => {
+    const cancel = cancelHeld.current;
+    cancelHeld.current = null;
+    cancel?.();
+  };
   const replyTo = React7.useCallback(
     (id, ack) => {
       const source = frame.current?.contentWindow;
@@ -56628,7 +57631,11 @@ function PreviewFrame({ html, name, startHeight, scope }) {
       const reply = (ack) => {
         if (decision.id !== null) source.postMessage(previewAck(token, decision.id, ack), "*");
       };
-      if (decision.kind === "reject") return reply(decision.ack);
+      if (decision.kind === "reject") {
+        if (decision.problem) setSendError(decision.problem);
+        return reply(decision.ack);
+      }
+      setSendError("");
       const now = Date.now();
       lastIntent.current = now;
       const older = pendingRef.current;
@@ -56662,7 +57669,9 @@ function PreviewFrame({ html, name, startHeight, scope }) {
         /* @__PURE__ */ jsx8("button", { type: "button", className: "gbo-pill-btn is-primary", onClick: () => send(pending.id), children: "Send" }),
         /* @__PURE__ */ jsx8("button", { type: "button", className: "gbo-pill-btn", onClick: dismiss, children: "Dismiss" })
       ] })
-    ] }) : null
+    ] }) : null,
+    line && !pending ? /* @__PURE__ */ jsx8(SentLineView, { line, botName: scope.botName, onDismiss: dismissHeld }) : null,
+    sendError ? /* @__PURE__ */ jsx8("div", { className: "gbo-card-error", role: "alert", children: sendError }) : null
   ] });
 }
 function PreviewDirective({ attrs, source, scope }) {
@@ -56676,14 +57685,21 @@ function PreviewDirective({ attrs, source, scope }) {
   }));
   const state = read.key === key ? read.value : null;
   const latest = useLatest(scope);
+  const readPage = React7.useCallback(async () => {
+    const at = latest.current;
+    const readFile = (path) => at.preload && at.preload[path] !== void 0 ? Promise.resolve(at.preload[path]) : readBotWorkspaceText(at.bot, path, at.sessionId);
+    const result = await readBotWorkspaceText(at.bot, rel, at.sessionId);
+    if (!result || result.binary || typeof result.text !== "string" || result.truncated) return null;
+    const files = await readPreviewAssets(result.text, rel, readFile, { pagePath: typeof result.path === "string" ? result.path : "" });
+    return inlinePreviewAssets(result.text, files);
+  }, [key]);
   React7.useEffect(() => {
     if (!rel || !html || known) return void 0;
     let alive = true;
-    readBotWorkspaceText(latest.current.bot, rel, latest.current.sessionId).then(
-      (result) => {
+    readPage().then(
+      (text3) => {
         if (!alive) return;
-        if (!result || result.binary || typeof result.text !== "string" || result.truncated) setRead({ key, value: { text: "", error: "not available" } });
-        else setRead({ key, value: { text: result.text, error: "" } });
+        setRead({ key, value: text3 === null ? { text: "", error: "not available" } : { text: text3, error: "" } });
       },
       () => alive && setRead({ key, value: { text: "", error: "not available" } })
     );
@@ -56691,6 +57707,17 @@ function PreviewDirective({ attrs, source, scope }) {
       alive = false;
     };
   }, [key, rel, html, known]);
+  const reread = React7.useCallback(async () => {
+    if (!rel || !html || known) return false;
+    try {
+      const text3 = await readPage();
+      if (text3 === null) return false;
+      setRead((prev) => prev.key === key && prev.value?.text === text3 ? prev : { key, value: { text: text3, error: "" } });
+      return true;
+    } catch {
+      return false;
+    }
+  }, [key, rel, html, known, readPage]);
   const name = rel ? rel.split("/").pop() || rel : "Preview";
   if (rel && html && state === null) return /* @__PURE__ */ jsx8("div", { className: "gbo-preview is-loading", "aria-label": `Loading ${name}`, style: { height: previewStartHeight(attrs.height) } });
   if (!rel || !html || state?.error) {
@@ -56699,7 +57726,7 @@ function PreviewDirective({ attrs, source, scope }) {
       /* @__PURE__ */ jsx8("span", { className: "gbo-preview-why", children: !rel ? "Preview not available" : !html ? "Only HTML previews show here" : "Preview not available" })
     ] });
   }
-  return /* @__PURE__ */ jsx8(PreviewFrame, { html: state.text, name, startHeight: previewStartHeight(attrs.height), scope });
+  return /* @__PURE__ */ jsx8(PreviewFrame, { html: state.text, name, startHeight: previewStartHeight(attrs.height), scope, reread });
 }
 function DirectiveBlock({ segment, poll, scope }) {
   return /* @__PURE__ */ jsx8("div", { className: "gbo-directive", children: segment.name === "card" ? /* @__PURE__ */ jsx8(CardDirective, { attrs: segment.attrs, source: segment.source, poll, scope }) : /* @__PURE__ */ jsx8(PreviewDirective, { attrs: segment.attrs, source: segment.source, scope }) });
@@ -62033,6 +63060,7 @@ function botMenuEntries(bot) {
     { label: "Open Bot Chat", icon: /* @__PURE__ */ jsx22(IconChatPlus, {}), onSelect: () => selectBot(bot) },
     { label: "Open in new tab", icon: /* @__PURE__ */ jsx22(IconTab, {}), onSelect: () => void openInNewTab(bot) },
     ...screenOpener ? [{ label: "Bot’s computer", icon: /* @__PURE__ */ jsx22(IconScreen, {}), onSelect: () => screenOpener?.(bot) }] : [],
+    unreadEntry(bot),
     "sep",
     { label: top ? "Unpin" : "Pin to top", icon: /* @__PURE__ */ jsx22(IconPin, {}), disabled: full, meta: full ? "4 max" : void 0, onSelect: () => void toggleTopPin(bot) },
     { label: meta?.pinned ? "Unpin from section" : "Pin first in section", icon: /* @__PURE__ */ jsx22(IconPin, {}), onSelect: () => void togglePinned(bot) },
@@ -62048,6 +63076,10 @@ function botMenuEntries(bot) {
   ];
   if (!isDefaultBot(bot)) entries.push("sep", { label: "Delete…", icon: /* @__PURE__ */ jsx22(IconTrash, {}), destructive: true, onSelect: () => openDialog({ kind: "delete", bot }) });
   return entries;
+}
+function unreadEntry(bot) {
+  const unread = botIsUnread(bot, roster2.unread.get(), app.roster.get().sources);
+  return unread ? { label: "Mark as read", icon: /* @__PURE__ */ jsx22(IconCheck, {}), onSelect: () => markBotReadNow(bot) } : { label: "Mark as unread", icon: /* @__PURE__ */ jsx22(IconDot, {}), onSelect: () => markBotUnreadNow(bot) };
 }
 function moveToSectionEntries(bot) {
   const current = botSectionId(bot);
@@ -63572,6 +64604,19 @@ function AssistantBody({ item, bot, pos }) {
     placeholder
   ] });
 }
+function AsideCard({ item, controller: controller2 }) {
+  return /* @__PURE__ */ jsxs26("div", { className: "gbo-aside", role: "group", "aria-label": "Side answer, not part of the chat", children: [
+    /* @__PURE__ */ jsxs26("div", { className: "gbo-aside-head", children: [
+      /* @__PURE__ */ jsx28("span", { className: "gbo-aside-title", children: "/btw" }),
+      /* @__PURE__ */ jsx28("span", { className: "gbo-aside-sub", children: "Side answer" }),
+      /* @__PURE__ */ jsx28("button", { type: "button", className: "icon-btn gbo-aside-close", "aria-label": "Dismiss side answer", title: "Dismiss", onClick: () => controller2?.dismissAside?.(item.id), children: /* @__PURE__ */ jsx28(IconX, {}) })
+    ] }),
+    item.question ? /* @__PURE__ */ jsx28("div", { className: "gbo-aside-question", children: item.question }) : null,
+    /* @__PURE__ */ jsx28("div", { className: "gbo-aside-rule", "aria-hidden": "true" }),
+    item.running ? /* @__PURE__ */ jsx28("div", { className: "gbo-shimmer gbo-aside-wait", children: "Thinking…" }) : item.error ? /* @__PURE__ */ jsx28("div", { className: "gbo-card-error", role: "alert", children: item.error }) : /* @__PURE__ */ jsx28("div", { className: "gbo-aside-text", children: item.text || "No answer." }),
+    /* @__PURE__ */ jsx28("div", { className: "gbo-aside-note", children: "Not part of the chat" })
+  ] });
+}
 function TurnErrorCard({ item, bot, controller: controller2 }) {
   const [open, setOpen] = React26.useState(false);
   const [starting, setStarting] = React26.useState(false);
@@ -63646,6 +64691,8 @@ function Item({
         /* @__PURE__ */ jsx28("div", { className: "gbo-command-head", children: item.command }),
         item.running ? /* @__PURE__ */ jsx28("div", { className: "gbo-shimmer", children: "Running…" }) : item.output ? /* @__PURE__ */ jsx28("pre", { children: item.output }) : null
       ] });
+    case "aside":
+      return /* @__PURE__ */ jsx28(AsideCard, { item, controller: controller2 });
     case "error":
       return /* @__PURE__ */ jsx28("div", { className: "notice is-error gbo-error", children: item.text });
     case "turn-error":
@@ -63730,7 +64777,8 @@ function Transcript({ state, bot, meta, onPrefill }) {
     () => !controller2 ? outer : state.storedId ? {
       bot,
       sessionId: String(state.storedId),
-      sendIntent: (text3) => controller2.sendIntent(text3),
+      botName: displayName(bot, metaFor(bot)),
+      sendIntent: (text3, hooks) => controller2.sendIntent(text3, hooks),
       recent: new Set(recentKey.split("|"))
     } : null,
     [bot, state.storedId, controller2, recentKey, outer]
@@ -64254,12 +65302,20 @@ function useNow(ms = 3e4) {
   }, [ms]);
   return now;
 }
-function BotRow({ bot, selected, working, livePreview, now, hidden = false }) {
+function BotRow({
+  bot,
+  selected,
+  working,
+  livePreview,
+  now,
+  hidden = false,
+  waiting = ""
+}) {
   const meta = metaFor(bot);
   const name = displayName(bot, meta);
   const { preview, at } = previewOf(bot);
   const dim = sourceUnreachable(bot);
-  const line = working ? "Working…" : livePreview || preview || handleOf(bot);
+  const line = waiting || (working ? "Working…" : livePreview || preview || handleOf(bot));
   const age = at ? shortAge(at, now) : "";
   const attention = attentionFor(bot);
   const entries = botMenuEntries(bot);
@@ -64285,7 +65341,7 @@ function BotRow({ bot, selected, working, livePreview, now, hidden = false }) {
               hidden ? /* @__PURE__ */ jsx31("span", { className: "gbo-row-flag", title: "Hidden from the roster", children: /* @__PURE__ */ jsx31(IconEyeOff, {}) }) : null,
               attention ? /* @__PURE__ */ jsx31("span", { className: "gbo-attn", role: "img", "aria-label": "needs attention", title: botAttentionHint(attention.reason), children: /* @__PURE__ */ jsx31(IconWarn, {}) }) : null
             ] }),
-            /* @__PURE__ */ jsx31("span", { className: `bot-row__preview gbo-row-preview${working ? " is-working" : ""}`, children: line })
+            /* @__PURE__ */ jsx31("span", { className: `bot-row__preview gbo-row-preview${waiting ? " is-waiting" : working ? " is-working" : ""}`, children: line })
           ] }),
           /* @__PURE__ */ jsx31(UnreadDot, { bot })
         ]
@@ -64416,6 +65472,8 @@ function RosterPane() {
   useStore(roster2.metaWrites);
   useStore(roster2.gatewayMeta);
   useStore(roster2.attention);
+  const waitingRows = useStore(roster2.waiting);
+  useStore(roster2.unread);
   const pins = useStore(app.pinnedBots);
   const ownSections = useStore(app.sections);
   const sectionEdit = useStore(roster2.sectionEdit);
@@ -64463,6 +65521,8 @@ function RosterPane() {
     return "";
   })();
   const chatKey = chat ? rowKey(chat.bot) : "";
+  const openWaiting = chat ? waitingText(openChatWaitingKind(chat)) : "";
+  const rowWaiting = (key) => key === chatKey ? openWaiting : waitingRows[key] ? WAITING_UNKNOWN_TEXT : "";
   const row = (bot, hidden = false) => {
     const key = rowKey(bot);
     return /* @__PURE__ */ jsx31(
@@ -64473,7 +65533,8 @@ function RosterPane() {
         hidden,
         selected: key === selectedKey,
         working: key === workingKey,
-        livePreview: key === chatKey ? livePreview : ""
+        livePreview: key === chatKey ? livePreview : "",
+        waiting: rowWaiting(key)
       },
       `${hidden ? "hidden:" : ""}${key}`
     );
@@ -64682,6 +65743,7 @@ var CONTRACT_EVENTS = Object.freeze([
   "session.info",
   "session.reclaimed",
   "session.replay_gap",
+  "btw.complete",
   "gateway.ready",
   "display.lease",
   "display.status",

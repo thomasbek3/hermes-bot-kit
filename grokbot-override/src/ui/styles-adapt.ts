@@ -650,6 +650,33 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
 .gbo-preview-ask-prompt { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--color-text-primary); }
 .gbo-preview-ask-actions { display: flex; gap: 8px; flex: none; }
 .gbo-preview-ask-actions .gbo-pill-btn { height: 30px; }
+/* A /btw side answer: dashed, apart from the chat, never in its history. */
+.gbo-aside {
+  display: flex; flex-direction: column; gap: 8px; max-width: 100%; padding: 10px 14px 12px;
+  border: 1px dashed var(--color-border-secondary, var(--color-border-tertiary)); border-radius: 14px;
+  font-size: 14px; line-height: 20px;
+}
+.gbo-aside-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gbo-aside-title { font-weight: 600; font-family: var(--font-mono, ui-monospace, monospace); font-size: 13px; }
+.gbo-aside-sub { flex: 1 1 auto; min-width: 0; color: var(--color-text-tertiary); font-size: 12px; }
+.gbo-aside-close { flex: none; width: 24px; height: 24px; }
+.gbo-aside-question { color: var(--color-text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.gbo-aside-rule { height: 1px; background: var(--color-border-tertiary); }
+.gbo-aside-text { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--color-text-primary); user-select: text; }
+.gbo-aside-note { font-size: 11.5px; line-height: 16px; color: var(--color-text-tertiary); }
+/* After a widget's Send: what was sent, and how the page is getting on. */
+.gbo-preview-sent {
+  display: flex; align-items: baseline; gap: 12px; min-width: 0; padding: 0 14px;
+  font-size: 12px; line-height: 16px; color: var(--color-text-tertiary);
+}
+.gbo-preview-sent-words { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.gbo-preview-sent-state { flex: none; white-space: nowrap; }
+.gbo-preview-sent-state.is-updating { animation: gbo-preview-sent-pulse 1.4s ease-in-out infinite; }
+.gbo-preview-sent-state.is-waiting { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.gbo-preview-sent-dismiss { flex: none; }
+@keyframes gbo-preview-sent-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .gbo-preview-sent-state.is-updating { animation: none; } }
+.gbo-preview-wrap > .gbo-card-error { padding: 0 14px; }
 /* A card row whose message differs from its label shows the message too. */
 .gbo-ask-label.is-stacked { display: flex; flex-direction: column; }
 .gbo-ask-send {

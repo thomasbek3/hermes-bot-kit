@@ -14,7 +14,10 @@
 // the user stepped into that frame (seen by this window, never reported by
 // the page); otherwise a row under the frame shows the exact text with Send
 // and Dismiss. A card row shows what it sends when that differs from its
-// label.
+// label. After a widget's Send, a line under the frame says `Sent "<text>"`,
+// `Updating…` while the turn runs and `Updated` once the page was re-read in
+// place; scripts and stylesheets the page names beside it are inlined (ideas
+// from dantemoon1/hermes-bot, MIT; core/directives.js).
 
 import * as React from 'react'
 
@@ -31,7 +34,12 @@ import {
   previewPrelude,
   previewStartHeight,
   PREVIEW_SWAP_GRACE_MS,
+  inlinePreviewAssets,
+  readPreviewAssets,
+  sentLineState,
+  sentLineWords,
   splitDirectives,
+  startSentLine,
   workspaceRelPath
 } from '../core/directives.js'
 import { choiceLetter } from '../core/prompts.js'
@@ -47,13 +55,38 @@ export interface DirectiveScope {
   bot: any
   /** The open chat's stored session id (file reads resolve against it). */
   sessionId: string
-  sendIntent: (text: string) => Promise<{ ok: boolean; error?: string }>
+  /** The bot's name as the chat shows it (the waiting line). */
+  botName?: string
+  /** Send a hidden intent (session.js sendIntent): held while the bot is
+   *  busy (`hooks.onHeld(cancel)`), then sent; `ended` resolves whether the
+   *  turn it started ended well. */
+  sendIntent: (text: string, hooks?: IntentHooks) => Promise<IntentResult>
   /** Item ids recent enough for their cards to keep polling. */
   recent: Set<string>
   /** Read results already known, by workspace path (the preview pages). */
   preload?: Record<string, any>
   /** The theme when it cannot be read from the page (the preview pages). */
   theme?: 'dark' | 'light'
+}
+
+export interface IntentHooks {
+  onHeld?: (cancel: () => void) => void
+  /** The submit is about to go out: it can no longer be dismissed. */
+  onDispatch?: () => void
+}
+
+export interface IntentResult {
+  ok: boolean
+  error?: string
+  dismissed?: boolean
+  status?: string
+  /** Only when the receipt names the turn: true / false when that turn ends,
+   *  'unknown' when an end that names nothing came first. Without it a sent
+   *  line shows no Updating / Updated. */
+  ended?: Promise<boolean | 'unknown'>
+  /** Every turn end on the chat (returns the unsubscribe): a line whose turn
+   *  is not named re-reads the page after each. */
+  onTurnEnd?: (listener: (ok: boolean) => void) => () => void
 }
 
 export const DirectiveContext = React.createContext<DirectiveScope | null>(null)
@@ -314,7 +347,50 @@ function themeFor(el: HTMLElement | null, given?: 'dark' | 'light') {
 
 let frameSeq = 0
 
-function PreviewFrame({ html, name, startHeight, scope }: { html: string; name: string; startHeight: number; scope: DirectiveScope }) {
+/** How long a sent line may say Updating… before it gives up (a turn whose
+ *  end this chat never saw). */
+const SENT_LINE_MAX_MS = 10 * 60_000
+
+type SentLine = { words: string; status: 'waiting' | 'sending' | 'updating' | 'reading' | 'updated' | 'sent' | 'failed' }
+
+/** The line under a widget that sent its bot something: drawn by the app,
+ *  never the page; the words on one line (all of them on hover) and how the
+ *  page is getting on. */
+function SentLineView({ line, botName, onDismiss }: { line: SentLine; botName?: string; onDismiss?: () => void }) {
+  const words = sentLineWords(line.words)
+  const state = sentLineState(line, botName)
+  const waiting = line.status === 'waiting'
+  // Not sent yet: held (Dismiss) or going out (Sending…, no Dismiss).
+  const unsent = waiting || line.status === 'sending'
+  return (
+    <div className="gbo-preview-sent" role="status" aria-label={`${waiting ? 'Not sent yet' : unsent ? 'Sending' : 'Sent'} ${words}${state && line.status !== 'sending' ? `, ${state.replace('…', '').toLowerCase()}` : ''}`}>
+      <span className="gbo-preview-sent-words" title={line.words}>
+        {unsent ? '' : 'Sent '}“{words}”
+      </span>
+      {state ? <span className={`gbo-preview-sent-state${state === 'Updated' ? ' is-done' : waiting ? ' is-waiting' : ' is-updating'}`}>{state}</span> : null}
+      {waiting && onDismiss ? (
+        <button type="button" className="gbo-pill-btn gbo-preview-sent-dismiss" onClick={onDismiss}>
+          Dismiss
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
+function PreviewFrame({
+  html,
+  name,
+  startHeight,
+  scope,
+  reread
+}: {
+  html: string
+  name: string
+  startHeight: number
+  scope: DirectiveScope
+  /** Read the page (and its files) again; resolves false when it failed. */
+  reread?: () => Promise<boolean>
+}) {
   const wrap = React.useRef<HTMLDivElement | null>(null)
   const frame = React.useRef<HTMLIFrameElement | null>(null)
   const token = React.useMemo(() => `gbo-${Date.now().toString(36)}-${(frameSeq += 1)}-${Math.random().toString(36).slice(2, 10)}`, [])
@@ -333,15 +409,152 @@ function PreviewFrame({ html, name, startHeight, scope }: { html: string; name: 
   // The one intent waiting for the user (a newer one replaces it).
   const [pending, setPending] = React.useState<{ id: number | null; prompt: string } | null>(null)
   const pendingRef = React.useRef<typeof pending>(null)
+  // The sent line and the turn it follows (one at a time: a newer Send
+  // replaces it).
+  const [line, setLine] = React.useState<SentLine | null>(null)
+  const [sendError, setSendError] = React.useState('')
+  const lineRef = React.useRef<SentLine | null>(null)
+  // The Send the line belongs to (a newer Send replaces it) and, while it is
+  // held, how to drop it (the line's Dismiss).
+  const sendSeq = React.useRef(0)
+  const cancelHeld = React.useRef<(() => void) | null>(null)
+  // The give-up timer of the turn the line follows, and (a turn no receipt
+  // named) the turn-end subscription that re-reads the page.
+  const followTimer = React.useRef<any>(0)
+  const followEnds = React.useRef<(() => void) | null>(null)
+  const stopFollowTimer = () => {
+    if (followTimer.current) timers().clearTimeout(followTimer.current)
+    followTimer.current = 0
+    followEnds.current?.()
+    followEnds.current = null
+  }
+  const rereadRef = useLatest(reread)
+  const putLine = (next: SentLine | null) => {
+    lineRef.current = next
+    setLine(next)
+  }
+  React.useEffect(
+    () => () => {
+      sendSeq.current += 1
+      stopFollowTimer()
+      cancelHeld.current?.()
+    },
+    []
+  )
+  /** No receipt named the turn (or an end that named nothing came first):
+   *  the line says only `Sent`, never `Updated`, and the page is read again
+   *  after every turn end on the chat until SENT_LINE_MAX_MS from the send. */
+  const followUnnamed = (seq: number, words: string, onTurnEnd: IntentResult['onTurnEnd'], readNow: boolean) => {
+    const mine = () => sendSeq.current === seq
+    putLine(startSentLine(words, 'sent') as SentLine)
+    const read = () => {
+      if (mine()) void rereadRef.current?.()?.catch?.(() => undefined)
+    }
+    if (readNow) read()
+    if (!onTurnEnd || followEnds.current) return
+    followEnds.current = onTurnEnd(() => read())
+    if (!followTimer.current) {
+      const timer = timers().setTimeout(() => {
+        if (followTimer.current === timer) stopFollowTimer()
+      }, SENT_LINE_MAX_MS)
+      followTimer.current = timer
+    }
+  }
+  /** After the intent's own submit was accepted: Updating… until the turn its
+   *  receipt names ends (its `ended`), then the page is read again. No end
+   *  within SENT_LINE_MAX_MS: only the Sent words stay. */
+  const followTurn = (seq: number, words: string, result: IntentResult) => {
+    const mine = () => sendSeq.current === seq
+    const ended = result.ended
+    stopFollowTimer()
+    if (!ended) {
+      if (result.onTurnEnd) return followUnnamed(seq, words, result.onTurnEnd, false)
+      return putLine(startSentLine(words, 'failed') as SentLine)
+    }
+    putLine(startSentLine(words, 'updating') as SentLine)
+    let settled = false
+    const timer = timers().setTimeout(() => {
+      // Also ends an unnamed follow (followUnnamed) that took this window over.
+      if (followTimer.current === timer) stopFollowTimer()
+      if (settled || !mine()) return
+      settled = true
+      putLine(startSentLine(words, 'failed') as SentLine)
+    }, SENT_LINE_MAX_MS)
+    followTimer.current = timer
+    void ended.then(
+      ok => {
+        if (settled || !mine()) return
+        settled = true
+        if (ok === 'unknown') return followUnnamed(seq, words, result.onTurnEnd, true)
+        if (followTimer.current === timer) stopFollowTimer()
+        if (!ok) return putLine(startSentLine(words, 'failed') as SentLine)
+        putLine(startSentLine(words, 'reading') as SentLine)
+        const read = rereadRef.current
+        void (read ? read() : Promise.resolve(false)).then(
+          done => mine() && putLine(startSentLine(words, done ? 'updated' : 'failed') as SentLine),
+          () => mine() && putLine(startSentLine(words, 'failed') as SentLine)
+        )
+      },
+      () => {
+        if (settled || !mine()) return
+        settled = true
+        if (followTimer.current === timer) stopFollowTimer()
+        putLine(startSentLine(words, 'failed') as SentLine)
+      }
+    )
+  }
   const sendFromFrame = React.useCallback(
     (prompt: string, reply: (ack: any) => void) => {
-      void scope.sendIntent(prompt).then(
-        result => reply(result.ok ? { ok: true } : { ok: false, error: 'undelivered' }),
-        () => reply({ ok: false, error: 'undelivered' })
+      setSendError('')
+      cancelHeld.current?.()
+      cancelHeld.current = null
+      const seq = (sendSeq.current += 1)
+      stopFollowTimer()
+      const mine = () => sendSeq.current === seq
+      putLine(startSentLine(prompt, 'sending') as SentLine)
+      const onHeld = (cancel: () => void) => {
+        if (!mine()) return cancel()
+        cancelHeld.current = cancel
+        putLine(startSentLine(prompt, 'waiting') as SentLine)
+      }
+      // The submit is going out: it can no longer be dismissed (no Dismiss,
+      // `Sending…`), even if it has to wait again (session.js sendIntent).
+      const onDispatch = () => {
+        if (!mine()) return
+        cancelHeld.current = null
+        putLine(startSentLine(prompt, 'sending') as SentLine)
+      }
+      void scope.sendIntent(prompt, { onHeld, onDispatch }).then(
+        result => {
+          if (mine()) cancelHeld.current = null
+          if (result.ok) {
+            if (mine()) followTurn(seq, prompt, result)
+            return reply({ ok: true })
+          }
+          if (mine()) {
+            putLine(null)
+            if (!result.dismissed) setSendError(!result.error ? 'Not sent' : /^Not sent\b/.test(result.error) ? result.error : `Not sent: ${result.error}`)
+          }
+          reply({ ok: false, error: result.dismissed ? 'dismissed' : 'undelivered' })
+        },
+        () => {
+          if (!mine()) return reply({ ok: false, error: 'undelivered' })
+          cancelHeld.current = null
+          putLine(null)
+          setSendError('Not sent')
+          reply({ ok: false, error: 'undelivered' })
+        }
       )
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [scope]
   )
+  /** The waiting line's Dismiss: the held intent is dropped, never sent. */
+  const dismissHeld = () => {
+    const cancel = cancelHeld.current
+    cancelHeld.current = null
+    cancel?.()
+  }
   const replyTo = React.useCallback(
     (id: number | null, ack: any) => {
       const source = frame.current?.contentWindow
@@ -374,7 +587,13 @@ function PreviewFrame({ html, name, startHeight, scope }: { html: string; name: 
       const reply = (ack: any) => {
         if (decision.id !== null) source.postMessage(previewAck(token, decision.id, ack), '*')
       }
-      if (decision.kind === 'reject') return reply(decision.ack)
+      if (decision.kind === 'reject') {
+        // Text the line under the frame could not show as it is: refused,
+        // and said so in the chat's own error style (never sent, never asked).
+        if ((decision as any).problem) setSendError((decision as any).problem)
+        return reply(decision.ack)
+      }
+      setSendError('')
       const now = Date.now()
       lastIntent.current = now
       const older = pendingRef.current
@@ -418,6 +637,12 @@ function PreviewFrame({ html, name, startHeight, scope }: { html: string; name: 
           </div>
         </div>
       ) : null}
+      {line && !pending ? <SentLineView line={line} botName={scope.botName} onDismiss={dismissHeld} /> : null}
+      {sendError ? (
+        <div className="gbo-card-error" role="alert">
+          {sendError}
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -433,16 +658,29 @@ function PreviewDirective({ attrs, source, scope }: { attrs: Record<string, stri
   }))
   const state = read.key === key ? read.value : null
   const latest = useLatest(scope)
+  /** The page with the scripts and stylesheets it names beside it inlined,
+   *  every file through the page's own read (the bot's session); null when
+   *  the page itself cannot be read. */
+  const readPage = React.useCallback(async (): Promise<string | null> => {
+    const at = latest.current
+    const readFile = (path: string) => (at.preload && at.preload[path] !== undefined ? Promise.resolve(at.preload[path]) : readBotWorkspaceText(at.bot, path, at.sessionId))
+    const result = await readBotWorkspaceText(at.bot, rel!, at.sessionId)
+    if (!result || result.binary || typeof result.text !== 'string' || result.truncated) return null
+    // Only files whose real path is inside the page's real folder (a
+    // symlink beside the page may lead anywhere); core/directives.js.
+    const files = await readPreviewAssets(result.text, rel, readFile, { pagePath: typeof result.path === 'string' ? result.path : '' })
+    return inlinePreviewAssets(result.text, files)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
   // Read once per file (keyed like the card: a fresh bot object from a roster
   // refresh neither re-reads nor remounts the frame).
   React.useEffect(() => {
     if (!rel || !html || known) return undefined
     let alive = true
-    readBotWorkspaceText(latest.current.bot, rel, latest.current.sessionId).then(
-      result => {
+    readPage().then(
+      text => {
         if (!alive) return
-        if (!result || result.binary || typeof result.text !== 'string' || result.truncated) setRead({ key, value: { text: '', error: 'not available' } })
-        else setRead({ key, value: { text: result.text, error: '' } })
+        setRead({ key, value: text === null ? { text: '', error: 'not available' } : { text, error: '' } })
       },
       () => alive && setRead({ key, value: { text: '', error: 'not available' } })
     )
@@ -451,6 +689,20 @@ function PreviewDirective({ attrs, source, scope }: { attrs: Record<string, stri
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, rel, html, known])
+  /** After a Send's turn: read again; the frame updates in place when the
+   *  page (or a file beside it) changed. One that can no longer be read stays
+   *  as it was. */
+  const reread = React.useCallback(async () => {
+    if (!rel || !html || known) return false
+    try {
+      const text = await readPage()
+      if (text === null) return false
+      setRead(prev => (prev.key === key && prev.value?.text === text ? prev : { key, value: { text, error: '' } }))
+      return true
+    } catch {
+      return false
+    }
+  }, [key, rel, html, known, readPage])
   const name = rel ? rel.split('/').pop() || rel : 'Preview'
   // The loading shell is as tall as the frame will start (and as the
   // streaming placeholder before it, Chat.tsx), so nothing jumps.
@@ -463,7 +715,7 @@ function PreviewDirective({ attrs, source, scope }: { attrs: Record<string, stri
       </div>
     )
   }
-  return <PreviewFrame html={state!.text} name={name} startHeight={previewStartHeight(attrs.height)} scope={scope} />
+  return <PreviewFrame html={state!.text} name={name} startHeight={previewStartHeight(attrs.height)} scope={scope} reread={reread} />
 }
 
 /** One claimed directive. */

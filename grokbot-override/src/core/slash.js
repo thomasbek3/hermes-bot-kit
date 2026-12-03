@@ -25,6 +25,14 @@
 //    arg}` (slash.ts:520-582), but only after the gateway answered with a
 //    refusal: a lost reply may mean the command ran (core/outcomes.js
 //    slashExecFailure).
+//  - `/btw <question>`: `prompt.btw {session_id, text}`, a side question over a
+//    snapshot of the chat; the answer arrives later as `btw.complete {task_id,
+//    question, text}` and is shown as a dismissible "Not part of the chat"
+//    card, never added to the transcript (tui_gateway/methods_prompt.py
+//    `prompt.btw`, gateway/session_tui_side.py `btw`; idea from
+//    dantemoon1/hermes-bot, MIT, SlashCommands.swift `askAside`). Offered in
+//    the menu only while this bot's gateway lists it (`complete.slash`) and
+//    has not refused `prompt.btw` as unknown.
 //  - `/title` is refused here: the Bot Chat's identity IS its title
 //    (canonical-chat.ts), so renaming it would orphan the forever-chat.
 //  - Desktop-app actions with no gateway call (`/skin`, `/profile`, `/pet`,
@@ -38,7 +46,7 @@ const ALIASES = { compact: 'compress', commands: 'help', s: 'steer', q: 'queue',
 export const DESKTOP_ONLY = new Set([
   'wake', 'handoff', 'profile', 'skin', 'browser', 'journey', 'learning', 'memory-graph', 'resume', 'sessions',
   'switch', 'pet', 'pets', 'hatch', 'generate-pet', 'rollback', 'agents', 'tasks', 'config', 'history', 'save',
-  'export', 'import', 'timestamps', 'ts', 'palette', 'density', 'details', 'logs', 'mouse', 'btw', 'bg', 'background'
+  'export', 'import', 'timestamps', 'ts', 'palette', 'density', 'details', 'logs', 'mouse', 'bg', 'background'
 ])
 
 /** `/name arg` → { name, arg, command } (name lowercased, alias-resolved),
@@ -56,7 +64,7 @@ export function parseSlash(text) {
 export function slashSurface(parsed) {
   if (!parsed) return 'none'
   if (parsed.name === 'new') return parsed.arg ? 'exec' : 'new-guard'
-  if (['compress', 'status', 'help', 'title', 'steer', 'queue', 'model', 'undo', 'retry'].includes(parsed.name)) return parsed.name
+  if (['compress', 'status', 'help', 'title', 'steer', 'queue', 'model', 'undo', 'retry', 'btw'].includes(parsed.name)) return parsed.name
   if (DESKTOP_ONLY.has(parsed.raw) || DESKTOP_ONLY.has(parsed.name)) return 'desktop'
   return 'exec'
 }
@@ -104,6 +112,23 @@ export const HELP_TEXT = [
   '/new, /reset: this Bot Chat never resets, so it compacts instead',
   '/status: this session’s status',
   '/steer <text>: nudge the running reply; /queue <text>: send after it',
+  '/btw <question>: a side question about this chat, answered apart (not part of the chat)',
   '/<skill> and every other gateway command run here as in Hermes',
   'Window commands (/skin, /profile, /pet, /save …) belong to the Hermes window.'
 ].join('\n')
+
+/** Completions without `/btw` (the gateway refused `prompt.btw` as unknown). */
+export function withoutBtw(items) {
+  return (Array.isArray(items) ? items : []).filter(item => {
+    const text = String(item?.text ?? item?.name ?? item?.display ?? item ?? '').trim().toLowerCase()
+    return !/^\/?btw\b/.test(text)
+  })
+}
+
+/** An aside answer as shown: Hermes reports a side agent's failure as
+ *  `error: <exc>` in its text. */
+export function asideAnswer(payload) {
+  const text = String(payload?.text ?? '').trim()
+  if (/^error:\s*/i.test(text)) return { error: text.replace(/^error:\s*/i, '') || 'The side question failed.', text: '' }
+  return { error: '', text }
+}

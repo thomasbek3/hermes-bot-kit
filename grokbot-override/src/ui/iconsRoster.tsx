@@ -115,6 +115,14 @@ export const IconCheck = () => (
   </svg>
 )
 
+/** An unread mark: a dot in a speech bubble (Mark as unread). */
+export const IconDot = () => (
+  <svg {...base}>
+    <path d="M20 12a8 8 0 0 1-11.6 7.1L4 20l.9-4.4A8 8 0 1 1 20 12Z" />
+    <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none" />
+  </svg>
+)
+
 export const IconBolt = () => (
   <svg {...base}>
     <path d="M13 3 5 13.5h6L10 21l8-10.5h-6L13 3Z" />

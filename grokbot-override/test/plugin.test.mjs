@@ -288,7 +288,9 @@ test('self-check performs reads only and records counts, never message text', as
   await kit.registered.find(c => c.data?.id === 'grokbot-override.self-check').data.run()
   for (let i = 0; i < 5; i += 1) await flush()
   const methods = kit.calls.filter(c => c.name === 'request' || c.name === 'requestProfile').map(c => c.args[0])
-  for (const method of methods) assert.ok(['session.list', 'cron.manage', 'profiles.list', 'groups.list'].includes(method), method) // groups.list: the R14 room list, a read
+  // groups.list: the R14 room list, a read; session.active_list: the roster's
+  // "Waiting for…" background pass (core/waiting.js), a read.
+  for (const method of methods) assert.ok(['session.list', 'cron.manage', 'profiles.list', 'groups.list', 'session.active_list'].includes(method), method)
   for (const call of kit.calls.filter(c => c.args[0] === 'cron.manage')) assert.equal(call.args[1].action, 'list')
   assert.ok(kit.names().includes('api'), 'history read through the REST bridge')
   assert.equal(kit.files.length, 1)
