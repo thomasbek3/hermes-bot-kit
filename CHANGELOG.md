@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Grokbot Override: a widget page that mixes modules and `defer` scripts is not
+  inlined.** When a `::preview` page names both a `type="module"` script and a
+  classic `defer` script beside it, inlining would change the order they run in, so
+  none of its sibling files are read or inlined: the page shows as it did before
+  sibling files were supported. Pages with only deferred classic scripts, or only
+  modules, are inlined as before. `src/core/directives.js`; test
+  `grokbot-override/test/hb-ideas-fix2-mixed-defer.test.mjs`.
+
 - **Grokbot Override: a dismissed `/btw` card stays closed.** Closing a side
   question's card before the bot had acknowledged it no longer brings it back when
   the acknowledgement, an error, the answer or the timeout arrives later.

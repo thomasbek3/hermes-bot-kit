@@ -33,23 +33,22 @@ test('regression: a head `defer` script that touches a body element works after 
   dom.window.close()
 })
 
-test('deferred scripts keep their order after the body; module and async keep their place', { skip: !JSDOM && 'jsdom not installed' }, () => {
+test('deferred scripts keep their order after the body; async keeps its place', { skip: !JSDOM && 'jsdom not installed' }, () => {
+  // (A module beside a deferred classic script is not inlined at all: review
+  // round 2, hb-ideas-fix2-mixed-defer.test.mjs.)
   const html = [
     '<html><head>',
     '<script defer src="a.js"></script>',
     '<script async src="now.js"></script>',
-    '<script type="module" defer src="m.mjs"></script>',
     '<script defer src="b.js"></script>',
     '</head><body><p id="x"></p></body></html>'
   ].join('')
   const out = inlinePreviewAssets(html, {
     'script:a.js': 'window.log = (window.log || []).concat("a:" + !!document.getElementById("x"))',
     'script:now.js': 'window.log = (window.log || []).concat("async")',
-    'script:m.mjs': 'export {}',
     'script:b.js': 'window.log = (window.log || []).concat("b")'
   })
   assert.ok(out.indexOf('<script>window.log = (window.log || []).concat("async")') < out.indexOf('<body>'), 'async stays in <head>')
-  assert.ok(out.indexOf('<script type="module">export {}</script>') < out.indexOf('<body>'), 'the module stays a module in place')
   const a = out.indexOf('concat("a:"')
   const b = out.indexOf('concat("b")')
   assert.ok(out.indexOf('<p id="x"></p>') < a && a < b && b < out.indexOf('</body>'), 'a then b, at the end of <body>')

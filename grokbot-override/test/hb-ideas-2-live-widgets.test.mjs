@@ -42,9 +42,9 @@ test('asset refs: scripts the browser runs and stylesheets only, each once, at m
     '<script>inline()</script>'
   ].join('')
   assert.deepEqual(previewAssetRefs(html, 'p/page.html'), [
-    { kind: 'style', name: 'look.css', path: 'p/look.css' },
-    { kind: 'script', name: 'a.js', path: 'p/a.js' },
-    { kind: 'script', name: 'm.mjs', path: 'p/m.mjs' }
+    { kind: 'style', name: 'look.css', path: 'p/look.css', module: false, deferred: false },
+    { kind: 'script', name: 'a.js', path: 'p/a.js', module: false, deferred: false },
+    { kind: 'script', name: 'm.mjs', path: 'p/m.mjs', module: true, deferred: false }
   ])
   const many = Array.from({ length: 12 }, (_, i) => `<script src="f${i}.js"></script>`).join('')
   assert.equal(previewAssetRefs(many, 'p.html').length, PREVIEW_ASSET_MAX_FILES)

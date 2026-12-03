@@ -466,10 +466,20 @@ export function previewAssetRefs(html, pageRel) {
     const key = `${asset.kind}:${asset.name}`
     if (!path || seen.has(key)) continue
     seen.add(key)
-    found.push({ kind: asset.kind, name: asset.name, path })
+    found.push({ kind: asset.kind, name: asset.name, path, module: asset.module, deferred: asset.deferred })
     if (found.length >= PREVIEW_ASSET_MAX_FILES) break
   }
   return found
+}
+
+/** True when the assets mix a `type="module"` script with a classic `defer`
+ *  one. Both run after parsing, interleaved in page order; inlined, the
+ *  classic one moves to the end of <body> while the module keeps its place,
+ *  so their order would change. Such a page inlines nothing (it shows as it
+ *  did before sibling assets were read: inline content only). */
+export function mixesModuleAndDefer(assets) {
+  const list = [...(assets || [])]
+  return list.some(asset => asset?.kind === 'script' && asset.module) && list.some(asset => asset?.kind === 'script' && asset.deferred)
 }
 
 const utf8Bytes = text => (typeof TextEncoder === 'function' ? new TextEncoder().encode(text).length : unescape(encodeURIComponent(text)).length)
@@ -502,8 +512,10 @@ export async function readPreviewAssets(html, pageRel, read, { maxBytes = PREVIE
   const files = {}
   const folder = realFolderOf(pagePath)
   if (!folder) return files
+  const refs = previewAssetRefs(html, pageRel)
+  if (mixesModuleAndDefer(refs)) return files
   let left = maxBytes
-  for (const ref of previewAssetRefs(html, pageRel)) {
+  for (const ref of refs) {
     if (left <= 0) break
     let result
     try {
@@ -527,11 +539,21 @@ export async function readPreviewAssets(html, pageRel, read, { maxBytes = PREVIE
  *  `defer` moves to the end of <body> (or of the page when there is no
  *  `</body>`), the deferred ones in their original order, so it still runs
  *  after the document is parsed; a module (inline modules defer already) and
- *  an `async` script keep their place. A closing tag inside the file's text
- *  is escaped so it cannot end the element early. */
+ *  an `async` script keep their place. A page whose files mix a module with
+ *  a classic `defer` script is returned as it is (mixesModuleAndDefer). A
+ *  closing tag inside the file's text is escaped so it cannot end the element
+ *  early. */
 export function inlinePreviewAssets(html, files) {
   const doc = String(html || '')
   if (!files || !Object.keys(files).length) return doc
+  // A module and a classic `defer` script among the files: nothing is inlined
+  // (mixesModuleAndDefer).
+  const present = []
+  for (const m of doc.matchAll(ASSET_TAG_RE)) {
+    const asset = assetOf(m[1], m[2])
+    if (asset && typeof files[`${asset.kind}:${asset.name}`] === 'string') present.push(asset)
+  }
+  if (mixesModuleAndDefer(present)) return doc
   // Where the last `</body>` is (asset tags never contain one).
   let bodyClose = -1
   for (const m of doc.matchAll(/<\/body\s*>/gi)) bodyClose = m.index
