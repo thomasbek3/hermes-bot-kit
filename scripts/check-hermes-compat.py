@@ -234,6 +234,11 @@ class Upstream:
                 if rel == 'hermes_cli/plugins.py':
                     # Newer Hermes splits PluginContext out while retaining the public facade.
                     content += '\n'.join(read(p, self.up) for p in sorted((self.up / 'hermes_cli').glob('plugins_*.py')))
+                elif rel == 'tools/bot_mode_probe.py':
+                    # Newer Hermes moved it to bots/roster_probe.py, leaving a forwarding shim.
+                    moved = self.up / 'bots' / 'roster_probe.py'
+                    if moved.is_file():
+                        content += '\n' + read(moved, self.up)
                 files[rel] = content
             if token not in files[rel]:
                 out.append((rel, token, parts))

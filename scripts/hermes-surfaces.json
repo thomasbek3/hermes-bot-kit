@@ -343,6 +343,9 @@
    "approval.settled": [
     "Grokbot Override"
    ],
+   "btw.complete": [
+    "Grokbot Override"
+   ],
    "clarify.lock": [
     "Grokbot Override"
    ],
@@ -509,6 +512,9 @@
     "Grokbot Override"
    ],
    "profiles.set_asset": [
+    "Grokbot Override"
+   ],
+   "prompt.btw": [
     "Grokbot Override"
    ],
    "prompt.submit": [
