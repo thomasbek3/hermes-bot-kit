@@ -46520,7 +46520,7 @@ ${body}` : body);
     if (problem) return { ok: false, error: problem };
     if (!state.storedId || disposed) return { ok: false, error: "This chat is closed" };
     return new Promise((resolve) => {
-      const entry = { text: clean, hooks: hooks || {}, resolve, held: false, cancelHold: null };
+      const entry = { text: clean, hooks: hooks || {}, resolve, held: false, cancelHold: null, deadline: now() + INTENT_HOLD_MAX_MS };
       heldIntents.push(entry);
       pumpIntents();
     });
@@ -46541,13 +46541,22 @@ ${body}` : body);
     entry.cancelHold = null;
     entry.resolve(result);
   }
+  const INTENT_EXPIRED = { ok: false, error: "the bot was still busy after 10 minutes" };
+  function intentExpired(entry) {
+    if (now() < entry.deadline) return false;
+    dropIntent(entry, INTENT_EXPIRED);
+    return true;
+  }
   function holdIntent(entry) {
+    if (intentExpired(entry)) return;
+    if (!entry.cancelHold) {
+      entry.cancelHold = setTimer2(function intentHoldExpired() {
+        entry.cancelHold = null;
+        if (heldIntents.includes(entry)) dropIntent(entry, INTENT_EXPIRED);
+      }, Math.max(0, entry.deadline - now()));
+    }
     if (entry.held) return;
     entry.held = true;
-    entry.cancelHold = setTimer2(() => {
-      entry.cancelHold = null;
-      if (heldIntents.includes(entry)) dropIntent(entry, { ok: false, error: "the bot was still busy after 10 minutes" });
-    }, INTENT_HOLD_MAX_MS);
     if (entry.dispatched) return;
     try {
       entry.hooks.onHeld?.(() => {
@@ -46593,7 +46602,7 @@ ${body}` : body);
       const res = await deps.requestForBot(bot, "session.active_list", { profile: String(bot?.name || "default"), current_session_id: runtimeId });
       if (!Array.isArray(res?.sessions)) return false;
       const item = res.sessions.find((entry) => String(entry?.id || "") === runtimeId);
-      if (!item || String(item.status || "") !== "idle") return false;
+      if (item && String(item.status || "") !== "idle") return false;
     } catch (error) {
       if (!looksUnsupported(error)) return false;
     }
@@ -46629,6 +46638,7 @@ ${body}` : body);
         holdIntent(entry);
         return scheduleIdleRecheck();
       }
+      if (intentExpired(entry)) return;
       heldIntents.splice(heldIntents.indexOf(entry), 1);
       if (!entry.dispatched) {
         entry.dispatched = true;

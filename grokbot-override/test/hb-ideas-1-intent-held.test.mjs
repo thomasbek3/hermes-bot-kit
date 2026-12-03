@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { createChatController, INTENT_HOLD_MAX_MS } from '../src/core/session.js'
+import { createChatController } from '../src/core/session.js'
 import { BOT, flush, gateway, liveState } from './harness.mjs'
 
 /** Hermes's prompt.submit, reduced: idle → a row with the sent display kind;
@@ -138,7 +138,7 @@ test('a 10-minute hold drops the intent with an error', async () => {
   const holds = []
   const setTimer = gw.deps.setTimer
   gw.deps.setTimer = (fn, ms) => {
-    if (ms === INTENT_HOLD_MAX_MS) holds.push(fn)
+    if (fn.name === 'intentHoldExpired') holds.push(fn)
     return setTimer(fn, ms)
   }
   const chat = createChatController(BOT, gw.deps)

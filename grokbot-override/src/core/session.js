@@ -2420,7 +2420,9 @@ export function createChatController(bot, deps, options = {}) {
     if (problem) return { ok: false, error: problem }
     if (!state.storedId || disposed) return { ok: false, error: 'This chat is closed' }
     return new Promise(resolve => {
-      const entry = { text: clean, hooks: hooks || {}, resolve, held: false, cancelHold: null }
+      // An absolute deadline: a hold that expires while a submit is in flight
+      // (e.g. refused with 4001 and re-held) is still enforced afterwards.
+      const entry = { text: clean, hooks: hooks || {}, resolve, held: false, cancelHold: null, deadline: now() + INTENT_HOLD_MAX_MS }
       heldIntents.push(entry)
       pumpIntents()
     })
@@ -2446,13 +2448,27 @@ export function createChatController(bot, deps, options = {}) {
     entry.resolve(result)
   }
 
+  const INTENT_EXPIRED = { ok: false, error: 'the bot was still busy after 10 minutes' }
+
+  /** Whether the entry's 10-minute hold is over (then it is dropped). */
+  function intentExpired(entry) {
+    if (now() < entry.deadline) return false
+    dropIntent(entry, INTENT_EXPIRED)
+    return true
+  }
+
   function holdIntent(entry) {
+    if (intentExpired(entry)) return
+    // (Re-)arm the timer for what is left of the deadline: a timer that fired
+    // while the entry was in flight found nothing held and is gone.
+    if (!entry.cancelHold) {
+      entry.cancelHold = setTimer(function intentHoldExpired() {
+        entry.cancelHold = null
+        if (heldIntents.includes(entry)) dropIntent(entry, INTENT_EXPIRED)
+      }, Math.max(0, entry.deadline - now()))
+    }
     if (entry.held) return
     entry.held = true
-    entry.cancelHold = setTimer(() => {
-      entry.cancelHold = null
-      if (heldIntents.includes(entry)) dropIntent(entry, { ok: false, error: 'the bot was still busy after 10 minutes' })
-    }, INTENT_HOLD_MAX_MS)
     // Once its dispatch began the widget offers no Dismiss (it says Sending…).
     if (entry.dispatched) return
     try {
@@ -2520,7 +2536,10 @@ export function createChatController(bot, deps, options = {}) {
       const res = await deps.requestForBot(bot, 'session.active_list', { profile: String(bot?.name || 'default'), current_session_id: runtimeId })
       if (!Array.isArray(res?.sessions)) return false
       const item = res.sessions.find(entry => String(entry?.id || '') === runtimeId)
-      if (!item || String(item.status || '') !== 'idle') return false
+      // Not listed: the runtime may be gone (gateway restart or reap). The
+      // live snapshot below then names a new runtime, which the reconcile
+      // adopts; the intent is re-checked on it. Never "busy" forever.
+      if (item && String(item.status || '') !== 'idle') return false
     } catch (error) {
       if (!looksUnsupported(error)) return false
     }
@@ -2560,7 +2579,8 @@ export function createChatController(bot, deps, options = {}) {
         holdIntent(entry)
         return scheduleIdleRecheck()
       }
-      // The last point before the gateway sees it.
+      // The last point before the gateway sees it (never past its deadline).
+      if (intentExpired(entry)) return
       heldIntents.splice(heldIntents.indexOf(entry), 1)
       if (!entry.dispatched) {
         entry.dispatched = true

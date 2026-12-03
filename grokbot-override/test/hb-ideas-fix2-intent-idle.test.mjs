@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { createChatController, INTENT_HOLD_MAX_MS, INTENT_IDLE_RECHECK_MAX_MS, INTENT_IDLE_RECHECK_MS } from '../src/core/session.js'
+import { createChatController, INTENT_IDLE_RECHECK_MAX_MS, INTENT_IDLE_RECHECK_MS } from '../src/core/session.js'
 import { BOT, flush, gateway, liveState } from './harness.mjs'
 
 /** Hermes's legacy gateway, reduced, with the order of a turn's end made
@@ -155,7 +155,7 @@ test('a gateway that keeps saying working: the 10-minute hold still drops it', a
   const holds = []
   const setTimer = gw.deps.setTimer
   gw.deps.setTimer = (fn, ms) => {
-    if (ms === INTENT_HOLD_MAX_MS) holds.push(fn)
+    if (fn.name === 'intentHoldExpired') holds.push(fn)
     return setTimer(fn, ms)
   }
   const chat = createChatController(BOT, gw.deps)
