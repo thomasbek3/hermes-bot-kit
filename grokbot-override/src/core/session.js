@@ -104,7 +104,7 @@ import {
   userTurnFromEnd
 } from './rewind.js'
 import { clarifyOpenPages, clarifySettledItem, keepCardProgress, clarifyTextAnswer, VALUE_KINDS, valueResult } from './prompts.js'
-import { COMPRESS_TIMEOUT_MS, HELP_TEXT, parseCommandDispatch, parseSlash, renderRpcResult, slashSurface } from './slash.js'
+import { asideAnswer, COMPRESS_TIMEOUT_MS, HELP_TEXT, parseCommandDispatch, parseSlash, renderRpcResult, slashSurface, withoutBtw } from './slash.js'
 import {
   APPROVAL_RESPOND_TIMEOUT_MS,
   cancelApprovals,
@@ -126,6 +126,9 @@ const APPROVAL_POLL_MS = 2_000
 export const IDLE_REFRESH_MS = 15_000
 // Busy watchdog: first check after this much silence, doubling to the max.
 const WATCH_FIRST_MS = 10_000
+// How long a /btw side question may take before its card says no answer came
+// (the reference app waits the same 3 minutes).
+export const ASIDE_WAIT_MS = 180_000
 const WATCH_MAX_MS = 60_000
 // Re-attach after a runtime was found gone: a few tries, then wait for the user.
 const REATTACH_DELAYS_MS = [1_000, 5_000, 30_000]
@@ -396,6 +399,7 @@ export function createChatController(bot, deps, options = {}) {
       return
     }
     if (!admitSeq(event)) return
+    if (type === 'btw.complete') return onAsideAnswer(event?.payload)
     eventCount += 1
     if (typeof type === 'string' && type.startsWith('approval.')) approvalEpoch += 1
     if (TURN_EVENTS.has(type)) turnSeq += 1
@@ -578,7 +582,7 @@ export function createChatController(bot, deps, options = {}) {
   /** Items a history rebuild keeps: anything live while a turn runs; when
    *  idle only what was never stored (an unsent bubble, a waiting card, a
    *  settled choice card). */
-  const keepLocal = item => item.failed || item.kind === 'command' || item.kind === 'clarify' || (item.kind === 'approval' && item.status === 'pending')
+  const keepLocal = item => item.failed || item.kind === 'command' || item.kind === 'aside' || item.kind === 'clarify' || (item.kind === 'approval' && item.status === 'pending')
   const keepLive = item => !isPersistedItem(item)
 
   /** A sent (pending or accepted) user bubble whose stored copy is not in
@@ -1363,6 +1367,71 @@ export function createChatController(bot, deps, options = {}) {
     }
   }
 
+  // ── /btw side questions (never part of the transcript) ─────────────────
+  /** task_id -> the aside card's item id, while its answer is awaited. */
+  const asides = new Map()
+  /** Answers that arrived before their prompt.btw receipt, by task_id. */
+  const earlyAsides = new Map()
+  /** false once this gateway refused prompt.btw as an unknown method. */
+  let btwServed = true
+
+  function asideItem(id, patch) {
+    setChat(chat => {
+      const exists = chat.items.some(item => item.id === id)
+      const items = exists ? chat.items.map(item => (item.id === id ? { ...item, ...patch } : item)) : [...chat.items, { kind: 'aside', id, at: now(), ...patch }]
+      return { ...chat, items }
+    })
+  }
+
+  function onAsideAnswer(payload) {
+    const task = String(payload?.task_id || '')
+    if (!task) return
+    const id = asides.get(task)
+    if (!id) {
+      if (earlyAsides.size < 8) earlyAsides.set(task, payload)
+      return
+    }
+    asides.delete(task)
+    const { text, error } = asideAnswer(payload)
+    asideItem(id, { running: false, text, error })
+  }
+
+  async function askAside(id, question) {
+    asideItem(id, { question, text: '', error: '', running: true })
+    let res
+    try {
+      res = await withRuntime(runtimeId => deps.requestForBot(bot, 'prompt.btw', { session_id: runtimeId, text: question }))
+    } catch (error) {
+      const unserved = isMethodNotServed(error)
+      if (unserved) btwServed = false
+      asideItem(id, { running: false, error: unserved ? 'This bot’s Hermes cannot answer side questions.' : String(error?.message || error) })
+      return { ok: true }
+    }
+    const task = String(res?.task_id || '')
+    if (!task) {
+      asideItem(id, { running: false, error: 'No side answer was started.' })
+      return { ok: true }
+    }
+    const early = earlyAsides.get(task)
+    earlyAsides.delete(task)
+    asides.set(task, id)
+    if (early) onAsideAnswer(early)
+    else {
+      setTimer(() => {
+        if (asides.get(task) !== id) return
+        asides.delete(task)
+        asideItem(id, { running: false, error: 'No answer came back.' })
+      }, ASIDE_WAIT_MS)
+    }
+    return { ok: true }
+  }
+
+  /** Close an aside card (it was never in the transcript). */
+  function dismissAside(id) {
+    for (const [task, item] of asides) if (item === id) asides.delete(task)
+    setChat(chat => ({ ...chat, items: chat.items.filter(item => !(item.kind === 'aside' && item.id === id)) }))
+  }
+
   function commandItem(id, patch) {
     setChat(chat => {
       const exists = chat.items.some(item => item.id === id)
@@ -1445,6 +1514,15 @@ export function createChatController(bot, deps, options = {}) {
         case 'help':
           show(HELP_TEXT)
           return { ok: true }
+        case 'btw': {
+          if (!parsed.arg) {
+            show('Usage: /btw <question>')
+            return { ok: true }
+          }
+          // The command card becomes the aside card (same id, same place).
+          setChat(chat => ({ ...chat, items: chat.items.map(item => (item.id === id ? { kind: 'aside', id, at: item.at } : item)) }))
+          return await askAside(id, parsed.arg)
+        }
         case 'title':
           show('This chat keeps its name: “Bot Chat” is how Hermes finds a bot’s one forever-chat, so it cannot be renamed.')
           return { ok: true }
@@ -1594,7 +1672,8 @@ export function createChatController(bot, deps, options = {}) {
     try {
       const params = state.runtimeId ? { text, session_id: state.runtimeId } : { text, profile: String(bot?.name || 'default') }
       const res = await deps.requestForBot(bot, 'complete.slash', params)
-      return { items: Array.isArray(res?.items) ? res.items : [], replaceFrom: Number.isFinite(res?.replace_from) ? res.replace_from : 0 }
+      const items = Array.isArray(res?.items) ? res.items : []
+      return { items: btwServed ? items : withoutBtw(items), replaceFrom: Number.isFinite(res?.replace_from) ? res.replace_from : 0 }
     } catch {
       return { items: [], replaceFrom: 0 }
     }
@@ -2505,6 +2584,7 @@ export function createChatController(bot, deps, options = {}) {
     completeSlash: guard(completeSlash, () => Promise.resolve({ items: [], replaceFrom: 0 })),
     pluginRequest: guard(pluginRequest, rejected),
     sendIntent: guard(sendIntent, notDone),
+    dismissAside,
     answerPrompt: guard(answerPrompt, notDone),
     pickClarify,
     pageClarify,

@@ -60,6 +60,7 @@ export const CONTRACT_EVENTS = Object.freeze([
   'session.info',
   'session.reclaimed',
   'session.replay_gap',
+  'btw.complete',
   'gateway.ready',
   'display.lease',
   'display.status',

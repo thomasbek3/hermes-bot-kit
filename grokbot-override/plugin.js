@@ -44624,7 +44624,6 @@ var DESKTOP_ONLY = /* @__PURE__ */ new Set([
   "details",
   "logs",
   "mouse",
-  "btw",
   "bg",
   "background"
 ]);
@@ -44639,7 +44638,7 @@ function parseSlash(text3) {
 function slashSurface(parsed2) {
   if (!parsed2) return "none";
   if (parsed2.name === "new") return parsed2.arg ? "exec" : "new-guard";
-  if (["compress", "status", "help", "title", "steer", "queue", "model", "undo", "retry"].includes(parsed2.name)) return parsed2.name;
+  if (["compress", "status", "help", "title", "steer", "queue", "model", "undo", "retry", "btw"].includes(parsed2.name)) return parsed2.name;
   if (DESKTOP_ONLY.has(parsed2.raw) || DESKTOP_ONLY.has(parsed2.name)) return "desktop";
   return "exec";
 }
@@ -44679,9 +44678,21 @@ var HELP_TEXT = [
   "/new, /reset: this Bot Chat never resets, so it compacts instead",
   "/status: this session’s status",
   "/steer <text>: nudge the running reply; /queue <text>: send after it",
+  "/btw <question>: a side question about this chat, answered apart (not part of the chat)",
   "/<skill> and every other gateway command run here as in Hermes",
   "Window commands (/skin, /profile, /pet, /save …) belong to the Hermes window."
 ].join("\n");
+function withoutBtw(items) {
+  return (Array.isArray(items) ? items : []).filter((item) => {
+    const text3 = String(item?.text ?? item?.name ?? item?.display ?? item ?? "").trim().toLowerCase();
+    return !/^\/?btw\b/.test(text3);
+  });
+}
+function asideAnswer(payload) {
+  const text3 = String(payload?.text ?? "").trim();
+  if (/^error:\s*/i.test(text3)) return { error: text3.replace(/^error:\s*/i, "") || "The side question failed.", text: "" };
+  return { error: "", text: text3 };
+}
 
 // src/core/session.js
 var HISTORY_PAGE = 120;
@@ -44690,6 +44701,7 @@ var RESUME_TIMEOUT_MS = 18e4;
 var APPROVAL_POLL_MS = 2e3;
 var IDLE_REFRESH_MS = 15e3;
 var WATCH_FIRST_MS = 1e4;
+var ASIDE_WAIT_MS = 18e4;
 var WATCH_MAX_MS = 6e4;
 var REATTACH_DELAYS_MS = [1e3, 5e3, 3e4];
 var RECONNECTING_NOTICE_MS = 1e4;
@@ -44879,6 +44891,7 @@ function createChatController(bot, deps, options = {}) {
       return;
     }
     if (!admitSeq(event)) return;
+    if (type === "btw.complete") return onAsideAnswer(event?.payload);
     eventCount += 1;
     if (typeof type === "string" && type.startsWith("approval.")) approvalEpoch += 1;
     if (TURN_EVENTS.has(type)) turnSeq += 1;
@@ -45026,7 +45039,7 @@ function createChatController(bot, deps, options = {}) {
   async function readPage(offset) {
     return (await readPageMeta(offset)).rows;
   }
-  const keepLocal = (item) => item.failed || item.kind === "command" || item.kind === "clarify" || item.kind === "approval" && item.status === "pending";
+  const keepLocal = (item) => item.failed || item.kind === "command" || item.kind === "aside" || item.kind === "clarify" || item.kind === "approval" && item.status === "pending";
   const keepLive = (item) => !isPersistedItem(item);
   const isOpenSend = (item) => item?.kind === "user" && !item.failed && sends.has(item.id);
   function keepingSends(items, rows, keep) {
@@ -45655,6 +45668,61 @@ function createChatController(bot, deps, options = {}) {
       return call(runtimeId);
     }
   }
+  const asides = /* @__PURE__ */ new Map();
+  const earlyAsides = /* @__PURE__ */ new Map();
+  let btwServed = true;
+  function asideItem(id, patch) {
+    setChat((chat) => {
+      const exists = chat.items.some((item) => item.id === id);
+      const items = exists ? chat.items.map((item) => item.id === id ? { ...item, ...patch } : item) : [...chat.items, { kind: "aside", id, at: now(), ...patch }];
+      return { ...chat, items };
+    });
+  }
+  function onAsideAnswer(payload) {
+    const task = String(payload?.task_id || "");
+    if (!task) return;
+    const id = asides.get(task);
+    if (!id) {
+      if (earlyAsides.size < 8) earlyAsides.set(task, payload);
+      return;
+    }
+    asides.delete(task);
+    const { text: text3, error } = asideAnswer(payload);
+    asideItem(id, { running: false, text: text3, error });
+  }
+  async function askAside(id, question) {
+    asideItem(id, { question, text: "", error: "", running: true });
+    let res;
+    try {
+      res = await withRuntime((runtimeId) => deps.requestForBot(bot, "prompt.btw", { session_id: runtimeId, text: question }));
+    } catch (error) {
+      const unserved = isMethodNotServed(error);
+      if (unserved) btwServed = false;
+      asideItem(id, { running: false, error: unserved ? "This bot’s Hermes cannot answer side questions." : String(error?.message || error) });
+      return { ok: true };
+    }
+    const task = String(res?.task_id || "");
+    if (!task) {
+      asideItem(id, { running: false, error: "No side answer was started." });
+      return { ok: true };
+    }
+    const early = earlyAsides.get(task);
+    earlyAsides.delete(task);
+    asides.set(task, id);
+    if (early) onAsideAnswer(early);
+    else {
+      setTimer2(() => {
+        if (asides.get(task) !== id) return;
+        asides.delete(task);
+        asideItem(id, { running: false, error: "No answer came back." });
+      }, ASIDE_WAIT_MS);
+    }
+    return { ok: true };
+  }
+  function dismissAside(id) {
+    for (const [task, item] of asides) if (item === id) asides.delete(task);
+    setChat((chat) => ({ ...chat, items: chat.items.filter((item) => !(item.kind === "aside" && item.id === id)) }));
+  }
   function commandItem(id, patch) {
     setChat((chat) => {
       const exists = chat.items.some((item) => item.id === id);
@@ -45719,6 +45787,14 @@ function createChatController(bot, deps, options = {}) {
         case "help":
           show(HELP_TEXT);
           return { ok: true };
+        case "btw": {
+          if (!parsed2.arg) {
+            show("Usage: /btw <question>");
+            return { ok: true };
+          }
+          setChat((chat) => ({ ...chat, items: chat.items.map((item) => item.id === id ? { kind: "aside", id, at: item.at } : item) }));
+          return await askAside(id, parsed2.arg);
+        }
         case "title":
           show("This chat keeps its name: “Bot Chat” is how Hermes finds a bot’s one forever-chat, so it cannot be renamed.");
           return { ok: true };
@@ -45848,7 +45924,8 @@ ${body}` : body);
     try {
       const params = state.runtimeId ? { text: text3, session_id: state.runtimeId } : { text: text3, profile: String(bot?.name || "default") };
       const res = await deps.requestForBot(bot, "complete.slash", params);
-      return { items: Array.isArray(res?.items) ? res.items : [], replaceFrom: Number.isFinite(res?.replace_from) ? res.replace_from : 0 };
+      const items = Array.isArray(res?.items) ? res.items : [];
+      return { items: btwServed ? items : withoutBtw(items), replaceFrom: Number.isFinite(res?.replace_from) ? res.replace_from : 0 };
     } catch {
       return { items: [], replaceFrom: 0 };
     }
@@ -46558,6 +46635,7 @@ ${body}` : body);
     completeSlash: guard(completeSlash, () => Promise.resolve({ items: [], replaceFrom: 0 })),
     pluginRequest: guard(pluginRequest, rejected),
     sendIntent: guard(sendIntent, notDone),
+    dismissAside,
     answerPrompt: guard(answerPrompt, notDone),
     pickClarify,
     pageClarify,
@@ -51699,6 +51777,20 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
 .gbo-preview-ask-prompt { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--color-text-primary); }
 .gbo-preview-ask-actions { display: flex; gap: 8px; flex: none; }
 .gbo-preview-ask-actions .gbo-pill-btn { height: 30px; }
+/* A /btw side answer: dashed, apart from the chat, never in its history. */
+.gbo-aside {
+  display: flex; flex-direction: column; gap: 8px; max-width: 100%; padding: 10px 14px 12px;
+  border: 1px dashed var(--color-border-secondary, var(--color-border-tertiary)); border-radius: 14px;
+  font-size: 14px; line-height: 20px;
+}
+.gbo-aside-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gbo-aside-title { font-weight: 600; font-family: var(--font-mono, ui-monospace, monospace); font-size: 13px; }
+.gbo-aside-sub { flex: 1 1 auto; min-width: 0; color: var(--color-text-tertiary); font-size: 12px; }
+.gbo-aside-close { flex: none; width: 24px; height: 24px; }
+.gbo-aside-question { color: var(--color-text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.gbo-aside-rule { height: 1px; background: var(--color-border-tertiary); }
+.gbo-aside-text { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--color-text-primary); user-select: text; }
+.gbo-aside-note { font-size: 11.5px; line-height: 16px; color: var(--color-text-tertiary); }
 /* After a widget's Send: what was sent, and how the page is getting on. */
 .gbo-preview-sent {
   display: flex; align-items: baseline; gap: 12px; min-width: 0; padding: 0 14px;
@@ -64050,6 +64142,19 @@ function AssistantBody({ item, bot, pos }) {
     placeholder
   ] });
 }
+function AsideCard({ item, controller: controller2 }) {
+  return /* @__PURE__ */ jsxs26("div", { className: "gbo-aside", role: "group", "aria-label": "Side answer, not part of the chat", children: [
+    /* @__PURE__ */ jsxs26("div", { className: "gbo-aside-head", children: [
+      /* @__PURE__ */ jsx28("span", { className: "gbo-aside-title", children: "/btw" }),
+      /* @__PURE__ */ jsx28("span", { className: "gbo-aside-sub", children: "Side answer" }),
+      /* @__PURE__ */ jsx28("button", { type: "button", className: "icon-btn gbo-aside-close", "aria-label": "Dismiss side answer", title: "Dismiss", onClick: () => controller2?.dismissAside?.(item.id), children: /* @__PURE__ */ jsx28(IconX, {}) })
+    ] }),
+    item.question ? /* @__PURE__ */ jsx28("div", { className: "gbo-aside-question", children: item.question }) : null,
+    /* @__PURE__ */ jsx28("div", { className: "gbo-aside-rule", "aria-hidden": "true" }),
+    item.running ? /* @__PURE__ */ jsx28("div", { className: "gbo-shimmer gbo-aside-wait", children: "Thinking…" }) : item.error ? /* @__PURE__ */ jsx28("div", { className: "gbo-card-error", role: "alert", children: item.error }) : /* @__PURE__ */ jsx28("div", { className: "gbo-aside-text", children: item.text || "No answer." }),
+    /* @__PURE__ */ jsx28("div", { className: "gbo-aside-note", children: "Not part of the chat" })
+  ] });
+}
 function TurnErrorCard({ item, bot, controller: controller2 }) {
   const [open, setOpen] = React26.useState(false);
   const [starting, setStarting] = React26.useState(false);
@@ -64124,6 +64229,8 @@ function Item({
         /* @__PURE__ */ jsx28("div", { className: "gbo-command-head", children: item.command }),
         item.running ? /* @__PURE__ */ jsx28("div", { className: "gbo-shimmer", children: "Running…" }) : item.output ? /* @__PURE__ */ jsx28("pre", { children: item.output }) : null
       ] });
+    case "aside":
+      return /* @__PURE__ */ jsx28(AsideCard, { item, controller: controller2 });
     case "error":
       return /* @__PURE__ */ jsx28("div", { className: "notice is-error gbo-error", children: item.text });
     case "turn-error":
@@ -65174,6 +65281,7 @@ var CONTRACT_EVENTS = Object.freeze([
   "session.info",
   "session.reclaimed",
   "session.replay_gap",
+  "btw.complete",
   "gateway.ready",
   "display.lease",
   "display.status",

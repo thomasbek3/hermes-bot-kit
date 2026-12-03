@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Grokbot Override: `/btw` side questions.** `/btw <question>` asks the bot a side
+  question about the chat (`prompt.btw`); the answer (`btw.complete`) shows in a
+  dashed card marked "Not part of the chat" that you can dismiss. It is never added
+  to the conversation. Shown in the slash menu only while the bot's gateway offers
+  it. Idea from dantemoon1/hermes-bot (MIT). `src/core/slash.js`,
+  `src/core/session.js`, `src/ui/Chat.tsx`; test `grokbot-override/test/hb-ideas-6-btw.test.mjs`.
+
 - **Grokbot Override: personality edits apply from the next message.** After a
   SOUL save, the bot's Bot Chat is asked to rebuild its system prompt on its next
   turn (`hermes --profile <p> sessions refresh-prompts --session <id> --json` through

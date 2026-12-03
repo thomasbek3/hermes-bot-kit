@@ -107,6 +107,7 @@ kit's own JavaScript, and each file that adapts one names the project in a heade
 | The send check: what a page may send (`InlinePage.swift` `mayBeSent`) | `src/core/directives.js` `intentTextProblem` |
 | A row says what its bot waits for, and chats at work are looked over for waiting ones (`RosterModel.swift` `waitingText`, `rowPreview`, `lookForQuestions`) | `src/core/waiting.js`, `src/ui/Roster.tsx` |
 | A new soul taken up by the open chat on its next turn via Hermes's `sessions refresh-prompts` (`BotDetails.swift` `renewInstructions`) | `src/core/profileConfig.js`, `src/ui/rosterActions.ts` |
+| `/btw` as a side question in a dashed card that is not part of the chat (`SlashCommands.swift` `askAside`, `SlashMenu.swift`) | `src/core/slash.js`, `src/core/session.js`, `src/ui/Chat.tsx` |
 
 ## The built file
 

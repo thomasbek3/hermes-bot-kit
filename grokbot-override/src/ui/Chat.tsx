@@ -294,6 +294,35 @@ export function AssistantBody({ item, bot, pos }: { item: any; bot: any; pos: st
 /** A failed turn: one calm line, the raw error behind Details, and Try
  *  again (the supported /retry, controller.retryTurn). A retry that fails
  *  too offers a new chat with this bot instead (core/turnError.js). */
+/** A /btw side answer (idea from dantemoon1/hermes-bot, MIT): a dashed card
+ *  that is never part of the chat (core/session.js askAside). Dismissing it
+ *  only closes the card. */
+export function AsideCard({ item, controller }: { item: any; controller?: any }) {
+  return (
+    <div className="gbo-aside" role="group" aria-label="Side answer, not part of the chat">
+      <div className="gbo-aside-head">
+        <span className="gbo-aside-title">/btw</span>
+        <span className="gbo-aside-sub">Side answer</span>
+        <button type="button" className="icon-btn gbo-aside-close" aria-label="Dismiss side answer" title="Dismiss" onClick={() => controller?.dismissAside?.(item.id)}>
+          <IconX />
+        </button>
+      </div>
+      {item.question ? <div className="gbo-aside-question">{item.question}</div> : null}
+      <div className="gbo-aside-rule" aria-hidden="true" />
+      {item.running ? (
+        <div className="gbo-shimmer gbo-aside-wait">Thinking…</div>
+      ) : item.error ? (
+        <div className="gbo-card-error" role="alert">
+          {item.error}
+        </div>
+      ) : (
+        <div className="gbo-aside-text">{item.text || 'No answer.'}</div>
+      )}
+      <div className="gbo-aside-note">Not part of the chat</div>
+    </div>
+  )
+}
+
 export function TurnErrorCard({ item, bot, controller }: { item: any; bot: any; controller?: any }) {
   const [open, setOpen] = React.useState(false)
   const [starting, setStarting] = React.useState(false)
@@ -423,6 +452,8 @@ function Item({
           {item.running ? <div className="gbo-shimmer">Running…</div> : item.output ? <pre>{item.output}</pre> : null}
         </div>
       )
+    case 'aside':
+      return <AsideCard item={item} controller={controller} />
     case 'error':
       return <div className="notice is-error gbo-error">{item.text}</div>
     case 'turn-error':
