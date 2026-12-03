@@ -14,7 +14,10 @@
 // the user stepped into that frame (seen by this window, never reported by
 // the page); otherwise a row under the frame shows the exact text with Send
 // and Dismiss. A card row shows what it sends when that differs from its
-// label.
+// label. After a widget's Send, a line under the frame says `Sent "<text>"`,
+// `Updating…` while the turn runs and `Updated` once the page was re-read in
+// place; scripts and stylesheets the page names beside it are inlined (ideas
+// from dantemoon1/hermes-bot, MIT; core/directives.js).
 
 import * as React from 'react'
 
@@ -31,7 +34,12 @@ import {
   previewPrelude,
   previewStartHeight,
   PREVIEW_SWAP_GRACE_MS,
+  inlinePreviewAssets,
+  readPreviewAssets,
+  sentLineWords,
   splitDirectives,
+  startSentLine,
+  stepSentLine,
   workspaceRelPath
 } from '../core/directives.js'
 import { choiceLetter } from '../core/prompts.js'
@@ -54,6 +62,17 @@ export interface DirectiveScope {
   preload?: Record<string, any>
   /** The theme when it cannot be read from the page (the preview pages). */
   theme?: 'dark' | 'light'
+  /** The chat now, for a widget's sent line: working or not, and how many
+   *  error items it holds (a new one = the turn failed). */
+  turnSnapshot?: () => TurnSnapshot
+  /** Called with a fresh snapshot whenever the chat changes; returns the
+   *  unsubscribe. Without it a sent line shows no Updating / Updated. */
+  watchTurns?: (listener: (snapshot: TurnSnapshot) => void) => () => void
+}
+
+export interface TurnSnapshot {
+  busy: boolean
+  errors: number
 }
 
 export const DirectiveContext = React.createContext<DirectiveScope | null>(null)
@@ -314,7 +333,42 @@ function themeFor(el: HTMLElement | null, given?: 'dark' | 'light') {
 
 let frameSeq = 0
 
-function PreviewFrame({ html, name, startHeight, scope }: { html: string; name: string; startHeight: number; scope: DirectiveScope }) {
+/** How long a sent line may say Updating… before it gives up (a turn whose
+ *  end this chat never saw). */
+const SENT_LINE_MAX_MS = 10 * 60_000
+
+type SentLine = { words: string; status: 'updating' | 'ended' | 'reading' | 'updated' | 'failed'; need: number; ends: number; wasBusy: boolean; errors: number }
+
+/** The line under a widget that sent its bot something: drawn by the app,
+ *  never the page; the words on one line (all of them on hover) and how the
+ *  page is getting on. */
+function SentLineView({ line }: { line: SentLine }) {
+  const words = sentLineWords(line.words)
+  const state = line.status === 'updating' || line.status === 'ended' || line.status === 'reading' ? 'Updating…' : line.status === 'updated' ? 'Updated' : ''
+  return (
+    <div className="gbo-preview-sent" role="status" aria-label={`Sent ${words}${state ? `, ${state.replace('…', '').toLowerCase()}` : ''}`}>
+      <span className="gbo-preview-sent-words" title={line.words}>
+        Sent “{words}”
+      </span>
+      {state ? <span className={`gbo-preview-sent-state${state === 'Updated' ? ' is-done' : ' is-updating'}`}>{state}</span> : null}
+    </div>
+  )
+}
+
+function PreviewFrame({
+  html,
+  name,
+  startHeight,
+  scope,
+  reread
+}: {
+  html: string
+  name: string
+  startHeight: number
+  scope: DirectiveScope
+  /** Read the page (and its files) again; resolves false when it failed. */
+  reread?: () => Promise<boolean>
+}) {
   const wrap = React.useRef<HTMLDivElement | null>(null)
   const frame = React.useRef<HTMLIFrameElement | null>(null)
   const token = React.useMemo(() => `gbo-${Date.now().toString(36)}-${(frameSeq += 1)}-${Math.random().toString(36).slice(2, 10)}`, [])
@@ -333,13 +387,85 @@ function PreviewFrame({ html, name, startHeight, scope }: { html: string; name: 
   // The one intent waiting for the user (a newer one replaces it).
   const [pending, setPending] = React.useState<{ id: number | null; prompt: string } | null>(null)
   const pendingRef = React.useRef<typeof pending>(null)
+  // The sent line and the turn it follows (one at a time: a newer Send
+  // replaces it).
+  const [line, setLine] = React.useState<SentLine | null>(null)
+  const [sendError, setSendError] = React.useState('')
+  const lineRef = React.useRef<SentLine | null>(null)
+  const follow = React.useRef<{ stop: () => void } | null>(null)
+  const rereadRef = useLatest(reread)
+  const scopeRef = useLatest(scope)
+  const stopFollowing = () => {
+    follow.current?.stop()
+    follow.current = null
+  }
+  const putLine = (next: SentLine | null) => {
+    lineRef.current = next
+    setLine(next)
+  }
+  React.useEffect(() => stopFollowing, [])
+  /** Start following the turn a Send is about to start: subscribed BEFORE the
+   *  request goes out, so a fast turn's end is not missed. */
+  const followSend = (words: string) => {
+    stopFollowing()
+    const current = scopeRef.current
+    if (typeof current.turnSnapshot !== 'function' || typeof current.watchTurns !== 'function') {
+      putLine({ ...startSentLine(words, { busy: false, errors: 0 }), status: 'failed' })
+      return
+    }
+    let alive = true
+    putLine(startSentLine(words, current.turnSnapshot()))
+    const onSnapshot = (snapshot: TurnSnapshot) => {
+      const was = lineRef.current
+      if (!alive || !was) return
+      const next = stepSentLine(was, snapshot) as SentLine
+      if (next === was) return
+      putLine(next)
+      if (next.status === 'failed') return stop()
+      if (next.status !== 'ended') return
+      stop()
+      putLine({ ...next, status: 'reading' })
+      const read = rereadRef.current
+      void (read ? read() : Promise.resolve(false)).then(
+        ok => lineRef.current?.words === words && lineRef.current.status === 'reading' && putLine({ ...next, status: ok ? 'updated' : 'failed' }),
+        () => lineRef.current?.words === words && lineRef.current.status === 'reading' && putLine({ ...next, status: 'failed' })
+      )
+    }
+    const unwatch = current.watchTurns(onSnapshot)
+    const timer = timers().setTimeout(() => {
+      if (alive && lineRef.current?.status === 'updating') putLine({ ...lineRef.current, status: 'failed' })
+      stop()
+    }, SENT_LINE_MAX_MS)
+    const stop = () => {
+      if (!alive) return
+      alive = false
+      unwatch()
+      timers().clearTimeout(timer)
+    }
+    follow.current = { stop }
+  }
   const sendFromFrame = React.useCallback(
     (prompt: string, reply: (ack: any) => void) => {
+      setSendError('')
+      followSend(prompt)
       void scope.sendIntent(prompt).then(
-        result => reply(result.ok ? { ok: true } : { ok: false, error: 'undelivered' }),
-        () => reply({ ok: false, error: 'undelivered' })
+        result => {
+          if (!result.ok) {
+            stopFollowing()
+            putLine(null)
+            setSendError(result.error ? `Not sent: ${result.error}` : 'Not sent')
+          }
+          reply(result.ok ? { ok: true } : { ok: false, error: 'undelivered' })
+        },
+        () => {
+          stopFollowing()
+          putLine(null)
+          setSendError('Not sent')
+          reply({ ok: false, error: 'undelivered' })
+        }
       )
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [scope]
   )
   const replyTo = React.useCallback(
@@ -418,6 +544,12 @@ function PreviewFrame({ html, name, startHeight, scope }: { html: string; name: 
           </div>
         </div>
       ) : null}
+      {line && !pending ? <SentLineView line={line} /> : null}
+      {sendError ? (
+        <div className="gbo-card-error" role="alert">
+          {sendError}
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -433,16 +565,27 @@ function PreviewDirective({ attrs, source, scope }: { attrs: Record<string, stri
   }))
   const state = read.key === key ? read.value : null
   const latest = useLatest(scope)
+  /** The page with the scripts and stylesheets it names beside it inlined,
+   *  every file through the page's own read (the bot's session); null when
+   *  the page itself cannot be read. */
+  const readPage = React.useCallback(async (): Promise<string | null> => {
+    const at = latest.current
+    const readFile = (path: string) => (at.preload && at.preload[path] !== undefined ? Promise.resolve(at.preload[path]) : readBotWorkspaceText(at.bot, path, at.sessionId))
+    const result = await readBotWorkspaceText(at.bot, rel!, at.sessionId)
+    if (!result || result.binary || typeof result.text !== 'string' || result.truncated) return null
+    const files = await readPreviewAssets(result.text, rel, readFile)
+    return inlinePreviewAssets(result.text, files)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
   // Read once per file (keyed like the card: a fresh bot object from a roster
   // refresh neither re-reads nor remounts the frame).
   React.useEffect(() => {
     if (!rel || !html || known) return undefined
     let alive = true
-    readBotWorkspaceText(latest.current.bot, rel, latest.current.sessionId).then(
-      result => {
+    readPage().then(
+      text => {
         if (!alive) return
-        if (!result || result.binary || typeof result.text !== 'string' || result.truncated) setRead({ key, value: { text: '', error: 'not available' } })
-        else setRead({ key, value: { text: result.text, error: '' } })
+        setRead({ key, value: text === null ? { text: '', error: 'not available' } : { text, error: '' } })
       },
       () => alive && setRead({ key, value: { text: '', error: 'not available' } })
     )
@@ -451,6 +594,20 @@ function PreviewDirective({ attrs, source, scope }: { attrs: Record<string, stri
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, rel, html, known])
+  /** After a Send's turn: read again; the frame updates in place when the
+   *  page (or a file beside it) changed. One that can no longer be read stays
+   *  as it was. */
+  const reread = React.useCallback(async () => {
+    if (!rel || !html || known) return false
+    try {
+      const text = await readPage()
+      if (text === null) return false
+      setRead(prev => (prev.key === key && prev.value?.text === text ? prev : { key, value: { text, error: '' } }))
+      return true
+    } catch {
+      return false
+    }
+  }, [key, rel, html, known, readPage])
   const name = rel ? rel.split('/').pop() || rel : 'Preview'
   // The loading shell is as tall as the frame will start (and as the
   // streaming placeholder before it, Chat.tsx), so nothing jumps.
@@ -463,7 +620,7 @@ function PreviewDirective({ attrs, source, scope }: { attrs: Record<string, stri
       </div>
     )
   }
-  return <PreviewFrame html={state!.text} name={name} startHeight={previewStartHeight(attrs.height)} scope={scope} />
+  return <PreviewFrame html={state!.text} name={name} startHeight={previewStartHeight(attrs.height)} scope={scope} reread={reread} />
 }
 
 /** One claimed directive. */

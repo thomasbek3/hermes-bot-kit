@@ -17,7 +17,7 @@ import { withNewMarker } from '../core/newMarker.js'
 import { activityLabel, visibleItems } from '../core/workRows.js'
 import { withWorkTimes } from '../core/workTime.js'
 import { streamSafeParts } from '../core/streamSafe.js'
-import { previewStartHeight } from '../core/directives.js'
+import { chatTurnSnapshot, previewStartHeight } from '../core/directives.js'
 import { withEmailDrafts } from '../core/emailDrafts.js'
 import { FAILED_TITLE, STILL_FAILING_TITLE, withTurnCards } from '../core/turnError.js'
 import { app, canToggleSidebar, type ChatSlot, findBot, freshBot, mainSlot, metaFor, noteTranscript, openBotInNewTab, openInBotMode, resetPanelWidth, selectBot, setPanelOpen, startPanelResize, stockHandoffProblem, toggleSidebar } from './app'
@@ -545,7 +545,10 @@ function Transcript({ state, bot, meta, onPrefill }: { state: any; bot: any; met
             bot,
             sessionId: String(state.storedId),
             sendIntent: (text: string) => controller.sendIntent(text),
-            recent: new Set(recentKey.split('|'))
+            recent: new Set(recentKey.split('|')),
+            turnSnapshot: () => chatTurnSnapshot(controller.get()),
+            watchTurns: (listener: (snapshot: { busy: boolean; errors: number }) => void) =>
+              controller.subscribe(() => listener(chatTurnSnapshot(controller.get())))
           }
         : null,
     [bot, state.storedId, controller, recentKey, outer]

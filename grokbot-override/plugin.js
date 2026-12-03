@@ -43208,6 +43208,142 @@ function previewIntentFrom(data, token, now, lastAcceptedAt) {
 function previewAck(token, id, ack) {
   return { type: ACK_TYPE, token, id, ack };
 }
+var PREVIEW_ASSET_MAX_FILES = 8;
+var PREVIEW_ASSET_MAX_BYTES = 5e6;
+var ASSET_NAME_MAX = 300;
+var ASSET_PART = /^[A-Za-z0-9._-]+$/;
+var MODULE_TYPE = "module";
+var SCRIPT_TYPES = /* @__PURE__ */ new Set([
+  "",
+  "module",
+  "application/ecmascript",
+  "application/javascript",
+  "application/x-ecmascript",
+  "application/x-javascript",
+  "text/ecmascript",
+  "text/javascript",
+  "text/javascript1.0",
+  "text/javascript1.1",
+  "text/javascript1.2",
+  "text/javascript1.3",
+  "text/javascript1.4",
+  "text/javascript1.5",
+  "text/jscript",
+  "text/livescript",
+  "text/x-ecmascript",
+  "text/x-javascript"
+]);
+var ASSET_TAG_RE = /<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>\s*<\/script\s*>|<link\b((?:[^>"']|"[^"]*"|'[^']*')*)\/?>/gi;
+var TAG_ATTR_RE = /([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+function tagAttrs(raw) {
+  const attrs = {};
+  for (const m of String(raw || "").matchAll(TAG_ATTR_RE)) {
+    const name = m[1].toLowerCase();
+    if (!(name in attrs)) attrs[name] = m[2] ?? m[3] ?? m[4] ?? "";
+  }
+  return attrs;
+}
+function previewAssetKey(name) {
+  let key = String(name || "").trim();
+  while (key.startsWith("./")) key = key.slice(2);
+  return key;
+}
+function previewAssetPath(name, kind, pageRel) {
+  const key = previewAssetKey(name);
+  if (!key || key.length > ASSET_NAME_MAX) return null;
+  const parts = key.split("/");
+  if (!parts.every((part) => part && part[0] !== "." && ASSET_PART.test(part))) return null;
+  const last = parts[parts.length - 1].toLowerCase();
+  const endings = kind === "script" ? [".js", ".mjs"] : kind === "style" ? [".css"] : [];
+  if (!endings.some((end) => last.endsWith(end))) return null;
+  const page = String(pageRel || "");
+  const slash = page.lastIndexOf("/");
+  return (slash >= 0 ? page.slice(0, slash + 1) : "") + parts.join("/");
+}
+function assetOf(scriptAttrs, linkAttrs) {
+  if (scriptAttrs !== void 0) {
+    const a3 = tagAttrs(scriptAttrs);
+    const scriptType = String(a3.type ?? "").trim().toLowerCase();
+    const isModule = scriptType === MODULE_TYPE;
+    if (!SCRIPT_TYPES.has(scriptType) || !("src" in a3)) return null;
+    if ("nomodule" in a3 && !isModule) return null;
+    return { kind: "script", name: previewAssetKey(a3.src), module: isModule, media: "" };
+  }
+  const a2 = tagAttrs(linkAttrs);
+  const rel = String(a2.rel || "").toLowerCase().split(/\s+/);
+  if (!rel.includes("stylesheet") || rel.includes("alternate") || !("href" in a2)) return null;
+  return { kind: "style", name: previewAssetKey(a2.href), module: false, media: String(a2.media || "") };
+}
+function previewAssetRefs(html, pageRel) {
+  const found = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const m of String(html || "").matchAll(ASSET_TAG_RE)) {
+    const asset = assetOf(m[1], m[2]);
+    if (!asset) continue;
+    const path = previewAssetPath(asset.name, asset.kind, pageRel);
+    const key = `${asset.kind}:${asset.name}`;
+    if (!path || seen.has(key)) continue;
+    seen.add(key);
+    found.push({ kind: asset.kind, name: asset.name, path });
+    if (found.length >= PREVIEW_ASSET_MAX_FILES) break;
+  }
+  return found;
+}
+var utf8Bytes = (text3) => typeof TextEncoder === "function" ? new TextEncoder().encode(text3).length : unescape(encodeURIComponent(text3)).length;
+async function readPreviewAssets(html, pageRel, read, { maxBytes = PREVIEW_ASSET_MAX_BYTES } = {}) {
+  const files = {};
+  let left = maxBytes;
+  for (const ref of previewAssetRefs(html, pageRel)) {
+    if (left <= 0) break;
+    let result;
+    try {
+      result = await read(ref.path);
+    } catch {
+      continue;
+    }
+    if (!result || result.binary || result.truncated || typeof result.text !== "string") continue;
+    const bytes = utf8Bytes(result.text);
+    if (bytes > left) break;
+    left -= bytes;
+    files[`${ref.kind}:${ref.name}`] = result.text;
+  }
+  return files;
+}
+function inlinePreviewAssets(html, files) {
+  const doc = String(html || "");
+  if (!files || !Object.keys(files).length) return doc;
+  return doc.replace(ASSET_TAG_RE, (whole, scriptAttrs, linkAttrs) => {
+    const asset = assetOf(scriptAttrs, linkAttrs);
+    const text3 = asset ? files[`${asset.kind}:${asset.name}`] : void 0;
+    if (typeof text3 !== "string") return whole;
+    if (asset.kind === "script") {
+      const body = text3.replace(/<\/(script)/gi, "<\\/$1").replace(/<!--/g, "<\\!--");
+      return `<script${asset.module ? ' type="module"' : ""}>${body}<\/script>`;
+    }
+    const media = asset.media && !/["<>]/.test(asset.media) ? ` media="${asset.media}"` : "";
+    return `<style${media}>${text3.replace(/<\/(style)/gi, "<\\/$1")}</style>`;
+  });
+}
+function sentLineWords(words) {
+  return String(words || "").split(/\s+/).filter(Boolean).join(" ");
+}
+function startSentLine(words, snapshot) {
+  return { words: String(words || ""), status: "updating", need: snapshot?.busy ? 2 : 1, ends: 0, wasBusy: Boolean(snapshot?.busy), errors: Number(snapshot?.errors) || 0 };
+}
+function stepSentLine(line, snapshot) {
+  if (!line || line.status !== "updating" || !snapshot) return line;
+  const busy = Boolean(snapshot.busy);
+  const ends = line.ends + (line.wasBusy && !busy ? 1 : 0);
+  if (ends >= line.need) return { ...line, ends, wasBusy: busy, status: (Number(snapshot.errors) || 0) > line.errors ? "failed" : "ended" };
+  if (ends === line.ends && busy === line.wasBusy) return line;
+  return { ...line, ends, wasBusy: busy };
+}
+function chatTurnSnapshot(state) {
+  const items = Array.isArray(state?.chat?.items) ? state.chat.items : [];
+  let errors = 0;
+  for (const item of items) if (item?.kind === "error") errors += 1;
+  return { busy: Boolean(state?.chat?.busy), errors };
+}
 
 // src/core/voice.js
 var TRANSCRIBE_MIN_MS = 18e4;
@@ -51387,6 +51523,17 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
 .gbo-preview-ask-prompt { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--color-text-primary); }
 .gbo-preview-ask-actions { display: flex; gap: 8px; flex: none; }
 .gbo-preview-ask-actions .gbo-pill-btn { height: 30px; }
+/* After a widget's Send: what was sent, and how the page is getting on. */
+.gbo-preview-sent {
+  display: flex; align-items: baseline; gap: 12px; min-width: 0; padding: 0 14px;
+  font-size: 12px; line-height: 16px; color: var(--color-text-tertiary);
+}
+.gbo-preview-sent-words { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.gbo-preview-sent-state { flex: none; white-space: nowrap; }
+.gbo-preview-sent-state.is-updating { animation: gbo-preview-sent-pulse 1.4s ease-in-out infinite; }
+@keyframes gbo-preview-sent-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .gbo-preview-sent-state.is-updating { animation: none; } }
+.gbo-preview-wrap > .gbo-card-error { padding: 0 14px; }
 /* A card row whose message differs from its label shows the message too. */
 .gbo-ask-label.is-stacked { display: flex; flex-direction: column; }
 .gbo-ask-send {
@@ -56587,7 +56734,26 @@ function themeFor(el, given) {
   };
 }
 var frameSeq = 0;
-function PreviewFrame({ html, name, startHeight, scope }) {
+var SENT_LINE_MAX_MS = 10 * 6e4;
+function SentLineView({ line }) {
+  const words = sentLineWords(line.words);
+  const state = line.status === "updating" || line.status === "ended" || line.status === "reading" ? "Updating…" : line.status === "updated" ? "Updated" : "";
+  return /* @__PURE__ */ jsxs7("div", { className: "gbo-preview-sent", role: "status", "aria-label": `Sent ${words}${state ? `, ${state.replace("…", "").toLowerCase()}` : ""}`, children: [
+    /* @__PURE__ */ jsxs7("span", { className: "gbo-preview-sent-words", title: line.words, children: [
+      "Sent “",
+      words,
+      "”"
+    ] }),
+    state ? /* @__PURE__ */ jsx8("span", { className: `gbo-preview-sent-state${state === "Updated" ? " is-done" : " is-updating"}`, children: state }) : null
+  ] });
+}
+function PreviewFrame({
+  html,
+  name,
+  startHeight,
+  scope,
+  reread
+}) {
   const wrap = React7.useRef(null);
   const frame = React7.useRef(null);
   const token = React7.useMemo(() => `gbo-${Date.now().toString(36)}-${frameSeq += 1}-${Math.random().toString(36).slice(2, 10)}`, []);
@@ -56600,13 +56766,81 @@ function PreviewFrame({ html, name, startHeight, scope }) {
   const changedAt = React7.useRef(0);
   const [pending, setPending] = React7.useState(null);
   const pendingRef = React7.useRef(null);
+  const [line, setLine] = React7.useState(null);
+  const [sendError, setSendError] = React7.useState("");
+  const lineRef = React7.useRef(null);
+  const follow = React7.useRef(null);
+  const rereadRef = useLatest(reread);
+  const scopeRef = useLatest(scope);
+  const stopFollowing = () => {
+    follow.current?.stop();
+    follow.current = null;
+  };
+  const putLine = (next) => {
+    lineRef.current = next;
+    setLine(next);
+  };
+  React7.useEffect(() => stopFollowing, []);
+  const followSend = (words) => {
+    stopFollowing();
+    const current = scopeRef.current;
+    if (typeof current.turnSnapshot !== "function" || typeof current.watchTurns !== "function") {
+      putLine({ ...startSentLine(words, { busy: false, errors: 0 }), status: "failed" });
+      return;
+    }
+    let alive = true;
+    putLine(startSentLine(words, current.turnSnapshot()));
+    const onSnapshot = (snapshot) => {
+      const was = lineRef.current;
+      if (!alive || !was) return;
+      const next = stepSentLine(was, snapshot);
+      if (next === was) return;
+      putLine(next);
+      if (next.status === "failed") return stop2();
+      if (next.status !== "ended") return;
+      stop2();
+      putLine({ ...next, status: "reading" });
+      const read = rereadRef.current;
+      void (read ? read() : Promise.resolve(false)).then(
+        (ok) => lineRef.current?.words === words && lineRef.current.status === "reading" && putLine({ ...next, status: ok ? "updated" : "failed" }),
+        () => lineRef.current?.words === words && lineRef.current.status === "reading" && putLine({ ...next, status: "failed" })
+      );
+    };
+    const unwatch = current.watchTurns(onSnapshot);
+    const timer = timers().setTimeout(() => {
+      if (alive && lineRef.current?.status === "updating") putLine({ ...lineRef.current, status: "failed" });
+      stop2();
+    }, SENT_LINE_MAX_MS);
+    const stop2 = () => {
+      if (!alive) return;
+      alive = false;
+      unwatch();
+      timers().clearTimeout(timer);
+    };
+    follow.current = { stop: stop2 };
+  };
   const sendFromFrame = React7.useCallback(
     (prompt, reply) => {
+      setSendError("");
+      followSend(prompt);
       void scope.sendIntent(prompt).then(
-        (result) => reply(result.ok ? { ok: true } : { ok: false, error: "undelivered" }),
-        () => reply({ ok: false, error: "undelivered" })
+        (result) => {
+          if (!result.ok) {
+            stopFollowing();
+            putLine(null);
+            setSendError(result.error ? `Not sent: ${result.error}` : "Not sent");
+          }
+          reply(result.ok ? { ok: true } : { ok: false, error: "undelivered" });
+        },
+        () => {
+          stopFollowing();
+          putLine(null);
+          setSendError("Not sent");
+          reply({ ok: false, error: "undelivered" });
+        }
       );
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [scope]
   );
   const replyTo = React7.useCallback(
@@ -56675,7 +56909,9 @@ function PreviewFrame({ html, name, startHeight, scope }) {
         /* @__PURE__ */ jsx8("button", { type: "button", className: "gbo-pill-btn is-primary", onClick: () => send(pending.id), children: "Send" }),
         /* @__PURE__ */ jsx8("button", { type: "button", className: "gbo-pill-btn", onClick: dismiss, children: "Dismiss" })
       ] })
-    ] }) : null
+    ] }) : null,
+    line && !pending ? /* @__PURE__ */ jsx8(SentLineView, { line }) : null,
+    sendError ? /* @__PURE__ */ jsx8("div", { className: "gbo-card-error", role: "alert", children: sendError }) : null
   ] });
 }
 function PreviewDirective({ attrs, source, scope }) {
@@ -56689,14 +56925,21 @@ function PreviewDirective({ attrs, source, scope }) {
   }));
   const state = read.key === key ? read.value : null;
   const latest = useLatest(scope);
+  const readPage = React7.useCallback(async () => {
+    const at = latest.current;
+    const readFile = (path) => at.preload && at.preload[path] !== void 0 ? Promise.resolve(at.preload[path]) : readBotWorkspaceText(at.bot, path, at.sessionId);
+    const result = await readBotWorkspaceText(at.bot, rel, at.sessionId);
+    if (!result || result.binary || typeof result.text !== "string" || result.truncated) return null;
+    const files = await readPreviewAssets(result.text, rel, readFile);
+    return inlinePreviewAssets(result.text, files);
+  }, [key]);
   React7.useEffect(() => {
     if (!rel || !html || known) return void 0;
     let alive = true;
-    readBotWorkspaceText(latest.current.bot, rel, latest.current.sessionId).then(
-      (result) => {
+    readPage().then(
+      (text3) => {
         if (!alive) return;
-        if (!result || result.binary || typeof result.text !== "string" || result.truncated) setRead({ key, value: { text: "", error: "not available" } });
-        else setRead({ key, value: { text: result.text, error: "" } });
+        setRead({ key, value: text3 === null ? { text: "", error: "not available" } : { text: text3, error: "" } });
       },
       () => alive && setRead({ key, value: { text: "", error: "not available" } })
     );
@@ -56704,6 +56947,17 @@ function PreviewDirective({ attrs, source, scope }) {
       alive = false;
     };
   }, [key, rel, html, known]);
+  const reread = React7.useCallback(async () => {
+    if (!rel || !html || known) return false;
+    try {
+      const text3 = await readPage();
+      if (text3 === null) return false;
+      setRead((prev) => prev.key === key && prev.value?.text === text3 ? prev : { key, value: { text: text3, error: "" } });
+      return true;
+    } catch {
+      return false;
+    }
+  }, [key, rel, html, known, readPage]);
   const name = rel ? rel.split("/").pop() || rel : "Preview";
   if (rel && html && state === null) return /* @__PURE__ */ jsx8("div", { className: "gbo-preview is-loading", "aria-label": `Loading ${name}`, style: { height: previewStartHeight(attrs.height) } });
   if (!rel || !html || state?.error) {
@@ -56712,7 +56966,7 @@ function PreviewDirective({ attrs, source, scope }) {
       /* @__PURE__ */ jsx8("span", { className: "gbo-preview-why", children: !rel ? "Preview not available" : !html ? "Only HTML previews show here" : "Preview not available" })
     ] });
   }
-  return /* @__PURE__ */ jsx8(PreviewFrame, { html: state.text, name, startHeight: previewStartHeight(attrs.height), scope });
+  return /* @__PURE__ */ jsx8(PreviewFrame, { html: state.text, name, startHeight: previewStartHeight(attrs.height), scope, reread });
 }
 function DirectiveBlock({ segment, poll, scope }) {
   return /* @__PURE__ */ jsx8("div", { className: "gbo-directive", children: segment.name === "card" ? /* @__PURE__ */ jsx8(CardDirective, { attrs: segment.attrs, source: segment.source, poll, scope }) : /* @__PURE__ */ jsx8(PreviewDirective, { attrs: segment.attrs, source: segment.source, scope }) });
@@ -63744,7 +63998,9 @@ function Transcript({ state, bot, meta, onPrefill }) {
       bot,
       sessionId: String(state.storedId),
       sendIntent: (text3) => controller2.sendIntent(text3),
-      recent: new Set(recentKey.split("|"))
+      recent: new Set(recentKey.split("|")),
+      turnSnapshot: () => chatTurnSnapshot(controller2.get()),
+      watchTurns: (listener) => controller2.subscribe(() => listener(chatTurnSnapshot(controller2.get())))
     } : null,
     [bot, state.storedId, controller2, recentKey, outer]
   );

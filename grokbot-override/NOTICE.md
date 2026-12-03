@@ -103,6 +103,7 @@ kit's own JavaScript, and each file that adapts one names the project in a heade
 | Idea (their file) | Used in |
 |---|---|
 | A hidden widget/card intent is sent with `queued: true` so a busy bot keeps it hidden (`LiveChat.swift`); `gui` is the session authority's name for the desktop surface (`GatewayClient.swift` `interfaceKind`) | `src/core/session.js`, `src/core/create-chat.js` |
+| Live inline pages: the app's own "Sent … / Updating… / Updated" line and an in-place re-read after the turn (`InlinePage.swift`, `ChatView.swift`); sibling scripts and stylesheets inlined, with the same path rules and the 8-file / 5 MB limits (`PageFiles.swift`) | `src/core/directives.js`, `src/ui/Directives.tsx` |
 
 ## The built file
 

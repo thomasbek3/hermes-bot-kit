@@ -319,3 +319,189 @@ export function previewIntentRoute(now, lastUserAt) {
 export function previewAck(token, id, ack) {
   return { type: ACK_TYPE, token, id, ack }
 }
+
+// ── live widgets (ideas from dantemoon1/hermes-bot, MIT) ──────────────────
+//
+// Two ideas from that app's inline pages (InlinePage.swift, PageFiles.swift),
+// re-implemented here:
+//  - Sibling files: a page a bot saved with `<script src="chart.js">` or
+//    `<link rel="stylesheet" href="look.css">` beside it is shown as words
+//    with no address, so the name leads nowhere (and the no-network CSP would
+//    refuse it anyway). Those files are read the same way the page is (the
+//    bot's own session, `/api/fs/read-text`) and put in the tag's place as
+//    inline `<script>` / `<style>`, which the CSP's 'unsafe-inline' allows; it
+//    still has no 'unsafe-eval' and no network. Only plain names in the page's
+//    own folder or below (letters, digits, `.`, `_`, `-` in each part, no part
+//    starting with a dot, so no `..`; no scheme, no leading `/`, no query or
+//    `%`), ending `.js` / `.mjs` for a script and `.css` for a stylesheet; at
+//    most PREVIEW_ASSET_MAX_FILES files and PREVIEW_ASSET_MAX_BYTES together.
+//    A file that cannot be read is left out and its tag fails as before.
+//  - The sent line: after the person Sends a widget's text, the app (never the
+//    page) shows `Sent "<text>"` under the frame, then `Updating…` until the
+//    turn that send started has ended, then re-reads the page so the widget
+//    updates in place and says `Updated`; a turn that failed (or a re-read
+//    that failed) leaves only the Sent line.
+
+export const PREVIEW_ASSET_MAX_FILES = 8
+export const PREVIEW_ASSET_MAX_BYTES = 5_000_000
+const ASSET_NAME_MAX = 300
+const ASSET_PART = /^[A-Za-z0-9._-]+$/
+// The script types a browser runs (HTML's JavaScript MIME type list), plus
+// none and `module`.
+const MODULE_TYPE = 'module'
+const SCRIPT_TYPES = new Set([
+  '', 'module', 'application/ecmascript', 'application/javascript', 'application/x-ecmascript', 'application/x-javascript',
+  'text/ecmascript', 'text/javascript', 'text/javascript1.0', 'text/javascript1.1', 'text/javascript1.2', 'text/javascript1.3',
+  'text/javascript1.4', 'text/javascript1.5', 'text/jscript', 'text/livescript', 'text/x-ecmascript', 'text/x-javascript'
+])
+// An external script (`<script src=…></script>`, nothing between the tags) or
+// a `<link …>` tag.
+const ASSET_TAG_RE = /<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>\s*<\/script\s*>|<link\b((?:[^>"']|"[^"]*"|'[^']*')*)\/?>/gi
+const TAG_ATTR_RE = /([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+
+function tagAttrs(raw) {
+  const attrs = {}
+  for (const m of String(raw || '').matchAll(TAG_ATTR_RE)) {
+    const name = m[1].toLowerCase()
+    if (!(name in attrs)) attrs[name] = m[2] ?? m[3] ?? m[4] ?? ''
+  }
+  return attrs
+}
+
+/** A name as the page gave it, as its tag is matched to its file: trimmed,
+ *  without leading `./`. */
+export function previewAssetKey(name) {
+  let key = String(name || '').trim()
+  while (key.startsWith('./')) key = key.slice(2)
+  return key
+}
+
+/** The workspace path of a file a page names, or null when it is not one we
+ *  read: see the header (plain parts, page folder or below, right ending). */
+export function previewAssetPath(name, kind, pageRel) {
+  const key = previewAssetKey(name)
+  if (!key || key.length > ASSET_NAME_MAX) return null
+  const parts = key.split('/')
+  if (!parts.every(part => part && part[0] !== '.' && ASSET_PART.test(part))) return null
+  const last = parts[parts.length - 1].toLowerCase()
+  const endings = kind === 'script' ? ['.js', '.mjs'] : kind === 'style' ? ['.css'] : []
+  if (!endings.some(end => last.endsWith(end))) return null
+  const page = String(pageRel || '')
+  const slash = page.lastIndexOf('/')
+  return (slash >= 0 ? page.slice(0, slash + 1) : '') + parts.join('/')
+}
+
+/** One asset tag read: `{ kind, name, module, media }` or null when the tag
+ *  is not a script or stylesheet we would read. */
+function assetOf(scriptAttrs, linkAttrs) {
+  if (scriptAttrs !== undefined) {
+    const a = tagAttrs(scriptAttrs)
+    const scriptType = String(a.type ?? '').trim().toLowerCase()
+    const isModule = scriptType === MODULE_TYPE
+    if (!SCRIPT_TYPES.has(scriptType) || !('src' in a)) return null
+    // `nomodule` keeps a classic script from running where modules do.
+    if ('nomodule' in a && !isModule) return null
+    return { kind: 'script', name: previewAssetKey(a.src), module: isModule, media: '' }
+  }
+  const a = tagAttrs(linkAttrs)
+  const rel = String(a.rel || '').toLowerCase().split(/\s+/)
+  if (!rel.includes('stylesheet') || rel.includes('alternate') || !('href' in a)) return null
+  return { kind: 'style', name: previewAssetKey(a.href), module: false, media: String(a.media || '') }
+}
+
+/** The files a page names that may be read, each once, in page order, at
+ *  most PREVIEW_ASSET_MAX_FILES: `[{ kind, name, path }]`. */
+export function previewAssetRefs(html, pageRel) {
+  const found = []
+  const seen = new Set()
+  for (const m of String(html || '').matchAll(ASSET_TAG_RE)) {
+    const asset = assetOf(m[1], m[2])
+    if (!asset) continue
+    const path = previewAssetPath(asset.name, asset.kind, pageRel)
+    const key = `${asset.kind}:${asset.name}`
+    if (!path || seen.has(key)) continue
+    seen.add(key)
+    found.push({ kind: asset.kind, name: asset.name, path })
+    if (found.length >= PREVIEW_ASSET_MAX_FILES) break
+  }
+  return found
+}
+
+const utf8Bytes = text => (typeof TextEncoder === 'function' ? new TextEncoder().encode(text).length : unescape(encodeURIComponent(text)).length)
+
+/** Read the files a page names with `read(path)` (the page's own read), one
+ *  at a time, until PREVIEW_ASSET_MAX_BYTES; a file that fails, is binary or
+ *  truncated is left out. Resolves `{ 'script:name' | 'style:name': text }`. */
+export async function readPreviewAssets(html, pageRel, read, { maxBytes = PREVIEW_ASSET_MAX_BYTES } = {}) {
+  const files = {}
+  let left = maxBytes
+  for (const ref of previewAssetRefs(html, pageRel)) {
+    if (left <= 0) break
+    let result
+    try {
+      result = await read(ref.path)
+    } catch {
+      continue
+    }
+    if (!result || result.binary || result.truncated || typeof result.text !== 'string') continue
+    const bytes = utf8Bytes(result.text)
+    if (bytes > left) break
+    left -= bytes
+    files[`${ref.kind}:${ref.name}`] = result.text
+  }
+  return files
+}
+
+/** The page with each read file in its tag's place (inline `<script>` keeps
+ *  `type="module"`, inline `<style>` keeps `media`). A closing tag inside the
+ *  file's text is escaped so it cannot end the element early. */
+export function inlinePreviewAssets(html, files) {
+  const doc = String(html || '')
+  if (!files || !Object.keys(files).length) return doc
+  return doc.replace(ASSET_TAG_RE, (whole, scriptAttrs, linkAttrs) => {
+    const asset = assetOf(scriptAttrs, linkAttrs)
+    const text = asset ? files[`${asset.kind}:${asset.name}`] : undefined
+    if (typeof text !== 'string') return whole
+    if (asset.kind === 'script') {
+      const body = text.replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '<\\!--')
+      return `<script${asset.module ? ' type="module"' : ''}>${body}</script>`
+    }
+    const media = asset.media && !/["<>]/.test(asset.media) ? ` media="${asset.media}"` : ''
+    return `<style${media}>${text.replace(/<\/(style)/gi, '<\\/$1')}</style>`
+  })
+}
+
+/** The words of the sent line on one line: every run of white space one
+ *  space. */
+export function sentLineWords(words) {
+  return String(words || '').split(/\s+/).filter(Boolean).join(' ')
+}
+
+/** Follow the turn a widget's Send started, from chat snapshots
+ *  `{ busy, errors }` (errors = the chat's error items). Sent while the bot
+ *  was idle, the turn is the next end of work; sent while it was busy (the
+ *  intent is queued, session.js sendIntent), the one after the turn then
+ *  running. `status`: 'updating' until then, 'ended' when it ended with no
+ *  new error item (the caller re-reads the page, then 'updated'), 'failed'. */
+export function startSentLine(words, snapshot) {
+  return { words: String(words || ''), status: 'updating', need: snapshot?.busy ? 2 : 1, ends: 0, wasBusy: Boolean(snapshot?.busy), errors: Number(snapshot?.errors) || 0 }
+}
+
+export function stepSentLine(line, snapshot) {
+  if (!line || line.status !== 'updating' || !snapshot) return line
+  const busy = Boolean(snapshot.busy)
+  const ends = line.ends + (line.wasBusy && !busy ? 1 : 0)
+  if (ends >= line.need) return { ...line, ends, wasBusy: busy, status: (Number(snapshot.errors) || 0) > line.errors ? 'failed' : 'ended' }
+  if (ends === line.ends && busy === line.wasBusy) return line
+  return { ...line, ends, wasBusy: busy }
+}
+
+/** A chat controller's state as a sent line reads it: working or not, and
+ *  how many error items the chat holds (reducer.js / history.js `kind:
+ *  'error'`: a failed turn's card). */
+export function chatTurnSnapshot(state) {
+  const items = Array.isArray(state?.chat?.items) ? state.chat.items : []
+  let errors = 0
+  for (const item of items) if (item?.kind === 'error') errors += 1
+  return { busy: Boolean(state?.chat?.busy), errors }
+}

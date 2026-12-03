@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Grokbot Override: live `::preview` widgets.** After you click **Send** for a
+  widget's text, a line under the widget says `Sent "<text>"`, then `Updating…`
+  while the bot works on it, then `Updated` once the page has been read again and
+  the widget redrawn in place (a failed turn leaves only the Sent line). Scripts
+  and stylesheets the page loads from beside it (same folder or below, at most 8
+  files, 5 MB) are now inlined, so a chart page that ships its own `chart.js`
+  works. Consent (Send / Dismiss), the no-network CSP, the 500-character cap and
+  the throttle are unchanged. Idea from dantemoon1/hermes-bot (MIT).
+  `src/core/directives.js`, `src/ui/Directives.tsx`, `src/ui/Chat.tsx`; tests
+  `grokbot-override/test/hb-ideas-2-live-widgets*.test.mjs`.
+
 - **Grokbot Override: a card or widget click to a busy bot stays hidden.** Card
   buttons and `::preview` widget sends are hidden turns (`display_kind: 'hidden'`),
   but Hermes keeps that only for a prompt that waits its turn: to a bot already

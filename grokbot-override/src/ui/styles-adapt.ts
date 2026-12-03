@@ -650,6 +650,17 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
 .gbo-preview-ask-prompt { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--color-text-primary); }
 .gbo-preview-ask-actions { display: flex; gap: 8px; flex: none; }
 .gbo-preview-ask-actions .gbo-pill-btn { height: 30px; }
+/* After a widget's Send: what was sent, and how the page is getting on. */
+.gbo-preview-sent {
+  display: flex; align-items: baseline; gap: 12px; min-width: 0; padding: 0 14px;
+  font-size: 12px; line-height: 16px; color: var(--color-text-tertiary);
+}
+.gbo-preview-sent-words { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.gbo-preview-sent-state { flex: none; white-space: nowrap; }
+.gbo-preview-sent-state.is-updating { animation: gbo-preview-sent-pulse 1.4s ease-in-out infinite; }
+@keyframes gbo-preview-sent-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .gbo-preview-sent-state.is-updating { animation: none; } }
+.gbo-preview-wrap > .gbo-card-error { padding: 0 14px; }
 /* A card row whose message differs from its label shows the message too. */
 .gbo-ask-label.is-stacked { display: flex; flex-direction: column; }
 .gbo-ask-send {
