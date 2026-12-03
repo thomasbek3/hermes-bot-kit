@@ -597,7 +597,9 @@ export function sentLineWords(words) {
 }
 
 /** The line under a widget after its Send: `{ words, status }`. Status:
- *  'waiting' (held: the bot is busy, session.js sendIntent), 'updating' (sent;
+ *  'waiting' (held: the bot is busy, session.js sendIntent; the only status
+ *  with Dismiss), 'sending' (its submit is going out or about to: it can no
+ *  longer be dismissed), 'updating' (sent;
  *  its turn runs), 'reading' (that turn ended; the page is read again),
  *  'updated', 'sent' (no receipt named its turn: only the Sent words, never
  *  `Updated`, while the page is re-read after every turn end for 10 minutes),
@@ -614,6 +616,7 @@ export function startSentLine(words, status = 'updating') {
 export function sentLineState(line, botName) {
   const status = line?.status
   if (status === 'waiting') return `Waiting for ${String(botName || '').trim() || 'the bot'} to finish…`
+  if (status === 'sending') return 'Sending…'
   if (status === 'updating' || status === 'reading') return 'Updating…'
   if (status === 'updated') return 'Updated'
   return ''

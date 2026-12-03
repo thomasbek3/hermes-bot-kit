@@ -134,10 +134,10 @@ test('loader-faithful: Send → "Sent" + Updating… → page re-read in place �
   await new Promise(resolve => setTimeout(resolve, 1050))
   ;[...chatEl.querySelectorAll('.gbo-preview-ask button')].find(b => b.textContent === 'Send').click()
   await waitFor(() => calls.some(c => c.method === 'prompt.submit'), 'the hidden turn')
-  const sent = await waitFor(() => chatEl.querySelector('.gbo-preview-sent'), 'the sent line')
+  await waitFor(() => chatEl.querySelector('.gbo-preview-sent-state')?.textContent === 'Updating…', 'Updating… while the turn runs')
+  const sent = chatEl.querySelector('.gbo-preview-sent')
   assert.equal(sent.querySelector('.gbo-preview-sent-words').textContent, 'Sent “show next week”')
   assert.equal(sent.querySelector('.gbo-preview-sent-words').getAttribute('title'), 'show  next\nweek')
-  await waitFor(() => chatEl.querySelector('.gbo-preview-sent-state')?.textContent === 'Updating…', 'Updating… while the turn runs')
   const readsBefore = reads.length
 
   // The bot rewrites the page; the turn completes.

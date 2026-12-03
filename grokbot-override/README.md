@@ -189,7 +189,8 @@ In the override's chat a bot can show cards instead of describing things in pros
   folder or below (`<script src="chart.js">`, `<link rel="stylesheet" href="css/look.css">`; no `..`, no
   absolute or web addresses; at most 8 files, 5 MB together) are read from the bot's machine and put inline.
   A page's `window.hermes.send` / `data-hermes-send` message never goes out by itself: the exact text waits
-  under the frame with **Send** and **Dismiss**. After **Send**, a line under the page says `Sent "…"`, then
+  under the frame with **Send** and **Dismiss**. After **Send**, a line under the page says `Sending…` (or, while
+  the bot is busy, `Waiting for <bot> to finish…` with **Dismiss**), then `Sent "…"`, then
   `Updating…` while the bot works on it, then `Updated` once the page has been read again and redrawn in
   place. When Hermes cannot say which turn the send started, the line stays `Sent "…"` (never `Updated`) and
   the page is read again after every turn for 10 minutes. Text with hidden or control characters (or starting with `[system:`) is refused, not offered.

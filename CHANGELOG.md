@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Grokbot Override: no Dismiss once a widget's send is on its way.** A widget click
+  waiting for a busy bot offers **Dismiss**; as soon as the bot is free and the send
+  starts going out, the line switches to `Sending…` without **Dismiss**, then
+  `Sent`/`Updating…`/`Updated` as before. `src/core/session.js`, `src/core/directives.js`,
+  `src/ui/Directives.tsx`; tests `grokbot-override/test/hb-ideas-fix2-dispatch.test.mjs`,
+  `hb-ideas-fix2-widget-sending.test.mjs`.
+
 - **Grokbot Override: a widget's `Updated` belongs to its own turn.** The line under a
   `::preview` widget says `Updated` only when the turn that just ended carries the
   identity Hermes gave that send (its submission id on a session-authority gateway,

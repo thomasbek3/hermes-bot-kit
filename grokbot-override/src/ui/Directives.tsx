@@ -360,10 +360,12 @@ function SentLineView({ line, botName, onDismiss }: { line: SentLine; botName?: 
   const words = sentLineWords(line.words)
   const state = sentLineState(line, botName)
   const waiting = line.status === 'waiting'
+  // Not sent yet: held (Dismiss) or going out (Sending…, no Dismiss).
+  const unsent = waiting || line.status === 'sending'
   return (
-    <div className="gbo-preview-sent" role="status" aria-label={`${waiting ? 'Not sent yet' : 'Sent'} ${words}${state ? `, ${state.replace('…', '').toLowerCase()}` : ''}`}>
+    <div className="gbo-preview-sent" role="status" aria-label={`${waiting ? 'Not sent yet' : unsent ? 'Sending' : 'Sent'} ${words}${state && line.status !== 'sending' ? `, ${state.replace('…', '').toLowerCase()}` : ''}`}>
       <span className="gbo-preview-sent-words" title={line.words}>
-        {waiting ? '' : 'Sent '}“{words}”
+        {unsent ? '' : 'Sent '}“{words}”
       </span>
       {state ? <span className={`gbo-preview-sent-state${state === 'Updated' ? ' is-done' : waiting ? ' is-waiting' : ' is-updating'}`}>{state}</span> : null}
       {waiting && onDismiss ? (
@@ -509,13 +511,20 @@ function PreviewFrame({
       const seq = (sendSeq.current += 1)
       stopFollowTimer()
       const mine = () => sendSeq.current === seq
-      putLine(startSentLine(prompt, 'updating') as SentLine)
+      putLine(startSentLine(prompt, 'sending') as SentLine)
       const onHeld = (cancel: () => void) => {
         if (!mine()) return cancel()
         cancelHeld.current = cancel
         putLine(startSentLine(prompt, 'waiting') as SentLine)
       }
-      void scope.sendIntent(prompt, { onHeld }).then(
+      // The submit is going out: it can no longer be dismissed (no Dismiss,
+      // `Sending…`), even if it has to wait again (session.js sendIntent).
+      const onDispatch = () => {
+        if (!mine()) return
+        cancelHeld.current = null
+        putLine(startSentLine(prompt, 'sending') as SentLine)
+      }
+      void scope.sendIntent(prompt, { onHeld, onDispatch }).then(
         result => {
           if (mine()) cancelHeld.current = null
           if (result.ok) {
