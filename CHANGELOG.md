@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Grokbot Override: a widget's `Updated` belongs to its own turn.** The line under a
+  `::preview` widget says `Updated` only when the turn that just ended carries the
+  identity Hermes gave that send (its submission id on a session-authority gateway,
+  its stored message row on the older one); other turns ending first no longer count.
+  When Hermes gives no identity, the line just says `Sent "…"` and the page is read
+  again after every turn for 10 minutes. `src/core/session.js`,
+  `src/ui/Directives.tsx`; tests `grokbot-override/test/hb-ideas-fix2-intent-identity.test.mjs`,
+  `hb-ideas-fix2-widget-unnamed.test.mjs`.
+
 - **Grokbot Override: a held widget or card click waits until Hermes is really idle.**
   The end of a turn reaches the chat before Hermes has finished it and started any
   message queued behind it, so a click released at that moment could still join a

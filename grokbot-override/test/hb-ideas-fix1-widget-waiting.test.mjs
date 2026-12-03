@@ -31,11 +31,13 @@ async function clickSend(chatEl, frame, id, prompt) {
 
 test('loader-faithful: busy bot → Waiting… (Dismiss drops it) → sent after the turn → Updated after ITS turn', { skip: !READY && 'dev dependencies not installed' }, async t => {
   let version = 1
+  let running = true
   const { panes, workspaces, mount, errors, calls, emit } = await bootPlugin(t, {
     historyFor: previewMessage,
     answers: {
-      'session.resume': params => ({ session_id: 'rt-scholar', running: true, message_count: 2 }),
-      'prompt.submit': () => ({ status: 'streaming' })
+      'session.resume': params => ({ session_id: 'rt-scholar', running, message_count: 2 }),
+      'session.active_list': params => ({ sessions: [{ id: params.current_session_id, status: running ? 'working' : 'idle' }] }),
+      'prompt.submit': () => ((running = true), { status: 'streaming', user_row_id: 52 })
     },
     api: request => (String(request.path).startsWith('/api/fs/read-text') ? { text: `<p>v${version}</p>`, binary: false, truncated: false } : undefined)
   })
@@ -59,14 +61,16 @@ test('loader-faithful: busy bot → Waiting… (Dismiss drops it) → sent after
   await new Promise(resolve => setTimeout(resolve, 50))
   assert.equal(intentSubmits(calls).length, 0, 'never submitted into the running turn')
   version = 2 // the RUNNING turn rewrites the page; it is not ours
-  emit({ type: 'message.complete', session_id: 'rt-scholar', payload: { text: 'report done' } })
+  running = false
+  emit({ type: 'message.complete', session_id: 'rt-scholar', payload: { text: 'report done', persisted_turn: { row_ids: [50, 51], complete: true, user_row_id: 50 } } })
   await waitFor(() => intentSubmits(calls).length === 1, 'sent once the bot is idle')
   await waitFor(() => chatEl.querySelector('.gbo-preview-sent-state')?.textContent === 'Updating…', 'Updating… while OUR turn runs')
   await new Promise(resolve => setTimeout(resolve, 50))
   assert.equal(chatEl.querySelector('.gbo-preview-sent-state')?.textContent, 'Updating…', 'the earlier turn’s end is not ours')
   version = 3
   emit({ type: 'message.start', session_id: 'rt-scholar', payload: {} })
-  emit({ type: 'message.complete', session_id: 'rt-scholar', payload: { text: 'Next week shown.' } })
+  running = false
+  emit({ type: 'message.complete', session_id: 'rt-scholar', payload: { text: 'Next week shown.', persisted_turn: { row_ids: [52, 53], complete: true, user_row_id: 52 } } })
   await waitFor(() => chatEl.querySelector('.gbo-preview-sent-state')?.textContent === 'Updated', 'Updated')
   assert.ok(chatEl.querySelector('iframe.gbo-preview-frame').getAttribute('srcdoc').includes('<p>v3</p>'))
   assert.equal(chatEl.querySelector('.gbo-preview-sent-words').textContent, 'Sent “next week”')

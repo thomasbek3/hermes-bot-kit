@@ -19,7 +19,7 @@ const previewMessage = profile => ({
 test('loader-faithful: a failed turn leaves only the Sent line', { skip: !READY && 'dev dependencies not installed' }, async t => {
   const { panes, workspaces, mount, errors, calls, emit } = await bootPlugin(t, {
     historyFor: previewMessage,
-    answers: { 'prompt.submit': () => ({ status: 'streaming' }) },
+    answers: { 'prompt.submit': () => ({ status: 'streaming', user_row_id: 31 }) },
     api: request => (String(request.path).startsWith('/api/fs/read-text') ? { text: '<p>chart</p>', binary: false, truncated: false } : undefined)
   })
   const rosterEl = mount(panes.find(p => p.id === 'roster').render)
@@ -34,7 +34,7 @@ test('loader-faithful: a failed turn leaves only the Sent line', { skip: !READY 
   await waitFor(() => calls.some(c => c.method === 'prompt.submit'), 'the hidden turn')
   await waitFor(() => chatEl.querySelector('.gbo-preview-sent-state')?.textContent === 'Updating…', 'Updating…')
   emit({ type: 'message.start', session_id: 'rt-scholar', payload: {} })
-  emit({ type: 'message.complete', session_id: 'rt-scholar', payload: { status: 'error', error: 'boom', text: 'boom' } })
+  emit({ type: 'message.complete', session_id: 'rt-scholar', payload: { status: 'error', error: 'boom', text: 'boom', persisted_turn: { row_ids: [31], complete: false, user_row_id: 31 } } })
   await waitFor(() => chatEl.querySelector('.gbo-preview-sent') && !chatEl.querySelector('.gbo-preview-sent-state'), 'only the Sent line')
   assert.equal(chatEl.querySelector('.gbo-preview-sent-words').textContent, 'Sent “refresh”')
   assert.deepEqual(errors, [])

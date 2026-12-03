@@ -367,12 +367,15 @@ export function createChatController(bot, deps, options = {}) {
   // the delay after it.
   let idleRecheckCancel = null
   let idleRecheckDelay = INTENT_IDLE_RECHECK_MS
-  // Turn ends this controller saw (busy -> idle), counted, with each end's
-  // verdict (no new error item) for the newest few: an intent follows the
-  // end of its own turn by number (turnEndWait).
+  // Turn ends this controller saw (busy -> idle), counted; the newest few
+  // kept with their verdict (no new error item), runtime and the identity the
+  // completion carried (turnIdentity). An intent follows the end of the turn
+  // its own receipt names (intentTurnKey), never a count of ends.
   let turnEnds = 0
-  const turnEndOk = new Map()
+  const recentEnds = []
   const turnWaits = new Set()
+  // Told of every turn end (sendIntent `onTurnEnd`).
+  const turnEndListeners = new Set()
 
   const emit = () => {
     for (const listener of [...listeners]) {
@@ -439,7 +442,7 @@ export function createChatController(bot, deps, options = {}) {
     const errorsBefore = errorItems(state.chat.items)
     setChat(chat => applyEvent(chat, event, now()))
     if (!wasBusy && state.chat.busy) onTurnStarted()
-    if (wasBusy && !state.chat.busy) noteTurnEnd(errorItems(state.chat.items) <= errorsBefore)
+    if (wasBusy && !state.chat.busy) noteTurnEnd(errorItems(state.chat.items) <= errorsBefore, type === 'message.complete' ? turnIdentity(event?.payload) : null)
     if (wasBusy && !state.chat.busy) onTurnSettled()
     // A folder or site request between turns: keep reading the queue until it is settled.
     else if (!state.chat.busy && type === 'approval.request') startApprovalPoll()
@@ -2401,10 +2404,14 @@ export function createChatController(bot, deps, options = {}) {
    *
    *  `hooks.onHeld(cancel)`: called once when the intent has to wait; `cancel()`
    *  drops it (Dismiss). A closed chat or INTENT_HOLD_MAX_MS of waiting drops it
-   *  too. Up to 500 characters; never retried by itself. Resolves
-   *  `{ ok, status, error, ended }`; `ended` (when ok) resolves true when the
-   *  turn this intent started ends without a new error item, false when it
-   *  fails or its runtime is lost. */
+   *  too. `hooks.onDispatch()`: called once, right before the submit (from
+   *  then on it can no longer be dismissed). Up to 500 characters; never
+   *  retried by itself. Resolves `{ ok, status, error, ended, onTurnEnd }`;
+   *  `ended` (when ok, and only when the receipt names the turn:
+   *  intentTurnKey) resolves true when that turn ends without a new error
+   *  item, false when it fails or its runtime is lost, 'unknown' when an end
+   *  that names no turn comes first. `onTurnEnd(listener)` reports every turn
+   *  end on this chat (returns the unsubscribe). */
   async function sendIntent(text, hooks = {}) {
     const clean = String(text || '').trim()
     if (!clean) return { ok: false, error: 'Nothing to send' }
@@ -2584,46 +2591,107 @@ export function createChatController(bot, deps, options = {}) {
       const canonical = Boolean(receipt?.submission_id || receipt?.admission_id) && !receipt?.legacyAccepted
       // A legacy `queued` (no admission echo) went through the busy queue: a
       // turn started after our idle check, ours runs after it.
-      const behind = status === 'queued' && !canonical
       const startsNow = status === 'streaming' || status === 'started' || !status || (status === 'queued' && canonical)
       if (startsNow && !state.chat.busy && turnEnds === endsBefore) {
         set(s => ({ chat: { ...s.chat, busy: true } }))
         onTurnStarted()
       }
+      const key = intentTurnKey(receipt, payload, canonical)
       const ended = status === 'terminal' || status === 'unknown'
         ? Promise.resolve(status === 'terminal')
-        : turnEndWait(runtimeId, endsBefore, behind ? 2 : 1)
-      entry.resolve({ ok: true, status, ended })
+        : key
+          ? turnEndWait(runtimeId, endsBefore, key)
+          : null
+      entry.resolve({ ok: true, status, ...(ended ? { ended } : {}), onTurnEnd })
     } catch (error) {
       dropIntent(entry, { ok: false, error: String(error?.message || error) })
     }
   }
 
-  /** Resolves the verdict of turn end number `from + need` on `runtimeId`
-   *  (true: ended with no new error item), false when the runtime is lost or
-   *  the chat closes first. */
-  function turnEndWait(runtimeId, from, need) {
-    const target = from + need
-    if (turnEnds >= target) return Promise.resolve(turnEndOk.get(target) !== false)
+  /** What names the turn an accepted intent started, from its receipt, or
+   *  null when nothing does:
+   *  - a canonical receipt (it echoed our submission or an admission): the
+   *    `submission_id` we sent, which a session authority's completion carries
+   *    as `persisted_turn.submission_id` (the admission's `request_id`,
+   *    gateway/session_settlement_recovery.py `completion_payload`;
+   *    tui_gateway/contracts/events.py `PersistedTurn.submission_id`);
+   *  - a legacy receipt with `user_row_id` (the idle path names the row it
+   *    stored, tui_gateway/methods_prompt.py `prompt.submit` survivor_fields):
+   *    the completion's `persisted_turn.user_row_id` / `user_row_ids`
+   *    (agent/persisted_turn_receipt.py);
+   *  - a legacy `queued` receipt (the race where a turn started first) names
+   *    nothing: no `Updated` is claimed for it. */
+  function intentTurnKey(receipt, payload, canonical) {
+    if (canonical && payload?.submissionId) return { submissionId: String(payload.submissionId) }
+    const row = receipt?.user_row_id
+    return Number.isInteger(row) ? { row } : null
+  }
+
+  /** The identity a `message.complete` carries, or null without a
+   *  `persisted_turn`. */
+  function turnIdentity(payload) {
+    const persisted = payload?.persisted_turn
+    if (!persisted || typeof persisted !== 'object') return null
+    const submissionId = typeof persisted.submission_id === 'string' ? persisted.submission_id : ''
+    const rows = [persisted.user_row_id, ...(Array.isArray(persisted.user_row_ids) ? persisted.user_row_ids : [])].filter(Number.isInteger)
+    return { submissionId, rows }
+  }
+
+  /** 'mine', 'other' or 'unknown' (the end names no identity of that kind:
+   *  missing ids are unproven, never a no). */
+  function turnVerdict(key, ident) {
+    if (key.submissionId) return !ident?.submissionId ? 'unknown' : ident.submissionId === key.submissionId ? 'mine' : 'other'
+    return !ident?.rows?.length ? 'unknown' : ident.rows.includes(key.row) ? 'mine' : 'other'
+  }
+
+  /** Resolves when the turn `key` names ends on `runtimeId` after end number
+   *  `from`: true (no new error item) or false (failed, runtime lost, chat
+   *  closed); 'unknown' when an end that names nothing comes first (it may be
+   *  ours: no `Updated` is claimed). Ends of other turns are skipped. */
+  function turnEndWait(runtimeId, from, key) {
+    for (const end of recentEnds) {
+      if (end.n <= from) continue
+      if (end.runtimeId !== runtimeId) return Promise.resolve(false)
+      const verdict = turnVerdict(key, end.ident)
+      if (verdict === 'mine') return Promise.resolve(end.ok)
+      if (verdict === 'unknown') return Promise.resolve('unknown')
+    }
     return new Promise(resolve => {
-      turnWaits.add({ runtimeId, target, resolve })
+      turnWaits.add({ runtimeId, key, resolve })
     })
   }
 
-  function noteTurnEnd(ok) {
+  function noteTurnEnd(ok, ident = null) {
     resetIdleRecheck()
     turnEnds += 1
-    turnEndOk.set(turnEnds, ok)
-    turnEndOk.delete(turnEnds - 8)
+    recentEnds.push({ n: turnEnds, ok, ident, runtimeId: state.runtimeId })
+    if (recentEnds.length > 8) recentEnds.shift()
     for (const wait of [...turnWaits]) {
       if (wait.runtimeId !== state.runtimeId) {
         turnWaits.delete(wait)
         wait.resolve(false)
-      } else if (turnEnds >= wait.target) {
-        turnWaits.delete(wait)
-        wait.resolve(turnEndOk.get(wait.target) !== false)
+        continue
+      }
+      const verdict = turnVerdict(wait.key, ident)
+      if (verdict === 'other') continue
+      turnWaits.delete(wait)
+      wait.resolve(verdict === 'mine' ? ok : 'unknown')
+    }
+    for (const listener of [...turnEndListeners]) {
+      try {
+        listener(ok)
+      } catch {
+        /* a broken listener never breaks the chat */
       }
     }
+  }
+
+  /** Be told of every turn end on this chat (a widget whose turn has no
+   *  identity re-reads its page after each); returns the unsubscribe. */
+  function onTurnEnd(listener) {
+    if (disposed || typeof listener !== 'function') return () => undefined
+    turnEndListeners.add(listener)
+    return () => turnEndListeners.delete(listener)
   }
 
   function failTurnWaits() {
@@ -2822,6 +2890,7 @@ export function createChatController(bot, deps, options = {}) {
     idleRecheckCancel?.()
     idleRecheckCancel = null
     failTurnWaits()
+    turnEndListeners.clear()
     payloads.clear()
     sends.clear()
     // Images still staged on the runtime (a refused send nobody resent, an

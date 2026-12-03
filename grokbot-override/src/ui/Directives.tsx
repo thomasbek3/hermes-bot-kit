@@ -71,6 +71,8 @@ export interface DirectiveScope {
 
 export interface IntentHooks {
   onHeld?: (cancel: () => void) => void
+  /** The submit is about to go out: it can no longer be dismissed. */
+  onDispatch?: () => void
 }
 
 export interface IntentResult {
@@ -78,8 +80,13 @@ export interface IntentResult {
   error?: string
   dismissed?: boolean
   status?: string
-  /** Without it (an older controller) a sent line shows no Updating / Updated. */
-  ended?: Promise<boolean>
+  /** Only when the receipt names the turn: true / false when that turn ends,
+   *  'unknown' when an end that names nothing came first. Without it a sent
+   *  line shows no Updating / Updated. */
+  ended?: Promise<boolean | 'unknown'>
+  /** Every turn end on the chat (returns the unsubscribe): a line whose turn
+   *  is not named re-reads the page after each. */
+  onTurnEnd?: (listener: (ok: boolean) => void) => () => void
 }
 
 export const DirectiveContext = React.createContext<DirectiveScope | null>(null)
@@ -344,7 +351,7 @@ let frameSeq = 0
  *  end this chat never saw). */
 const SENT_LINE_MAX_MS = 10 * 60_000
 
-type SentLine = { words: string; status: 'waiting' | 'updating' | 'reading' | 'updated' | 'failed' }
+type SentLine = { words: string; status: 'waiting' | 'sending' | 'updating' | 'reading' | 'updated' | 'sent' | 'failed' }
 
 /** The line under a widget that sent its bot something: drawn by the app,
  *  never the page; the words on one line (all of them on hover) and how the
@@ -409,11 +416,15 @@ function PreviewFrame({
   // held, how to drop it (the line's Dismiss).
   const sendSeq = React.useRef(0)
   const cancelHeld = React.useRef<(() => void) | null>(null)
-  // The give-up timer of the turn the line follows.
+  // The give-up timer of the turn the line follows, and (a turn no receipt
+  // named) the turn-end subscription that re-reads the page.
   const followTimer = React.useRef<any>(0)
+  const followEnds = React.useRef<(() => void) | null>(null)
   const stopFollowTimer = () => {
     if (followTimer.current) timers().clearTimeout(followTimer.current)
     followTimer.current = 0
+    followEnds.current?.()
+    followEnds.current = null
   }
   const rereadRef = useLatest(reread)
   const putLine = (next: SentLine | null) => {
@@ -428,17 +439,41 @@ function PreviewFrame({
     },
     []
   )
-  /** After the intent's own submit was accepted: Updating… until the turn it
-   *  started ends (its `ended`), then the page is read again. No end within
-   *  SENT_LINE_MAX_MS: only the Sent words stay. */
-  const followTurn = (seq: number, words: string, ended: Promise<boolean> | undefined) => {
+  /** No receipt named the turn (or an end that named nothing came first):
+   *  the line says only `Sent`, never `Updated`, and the page is read again
+   *  after every turn end on the chat until SENT_LINE_MAX_MS from the send. */
+  const followUnnamed = (seq: number, words: string, onTurnEnd: IntentResult['onTurnEnd'], readNow: boolean) => {
     const mine = () => sendSeq.current === seq
-    if (!ended) return putLine(startSentLine(words, 'failed') as SentLine)
+    putLine(startSentLine(words, 'sent') as SentLine)
+    const read = () => {
+      if (mine()) void rereadRef.current?.()?.catch?.(() => undefined)
+    }
+    if (readNow) read()
+    if (!onTurnEnd || followEnds.current) return
+    followEnds.current = onTurnEnd(() => read())
+    if (!followTimer.current) {
+      const timer = timers().setTimeout(() => {
+        if (followTimer.current === timer) stopFollowTimer()
+      }, SENT_LINE_MAX_MS)
+      followTimer.current = timer
+    }
+  }
+  /** After the intent's own submit was accepted: Updating… until the turn its
+   *  receipt names ends (its `ended`), then the page is read again. No end
+   *  within SENT_LINE_MAX_MS: only the Sent words stay. */
+  const followTurn = (seq: number, words: string, result: IntentResult) => {
+    const mine = () => sendSeq.current === seq
+    const ended = result.ended
+    stopFollowTimer()
+    if (!ended) {
+      if (result.onTurnEnd) return followUnnamed(seq, words, result.onTurnEnd, false)
+      return putLine(startSentLine(words, 'failed') as SentLine)
+    }
     putLine(startSentLine(words, 'updating') as SentLine)
     let settled = false
-    stopFollowTimer()
     const timer = timers().setTimeout(() => {
-      if (followTimer.current === timer) followTimer.current = 0
+      // Also ends an unnamed follow (followUnnamed) that took this window over.
+      if (followTimer.current === timer) stopFollowTimer()
       if (settled || !mine()) return
       settled = true
       putLine(startSentLine(words, 'failed') as SentLine)
@@ -448,6 +483,7 @@ function PreviewFrame({
       ok => {
         if (settled || !mine()) return
         settled = true
+        if (ok === 'unknown') return followUnnamed(seq, words, result.onTurnEnd, true)
         if (followTimer.current === timer) stopFollowTimer()
         if (!ok) return putLine(startSentLine(words, 'failed') as SentLine)
         putLine(startSentLine(words, 'reading') as SentLine)
@@ -483,7 +519,7 @@ function PreviewFrame({
         result => {
           if (mine()) cancelHeld.current = null
           if (result.ok) {
-            if (mine()) followTurn(seq, prompt, result.ended)
+            if (mine()) followTurn(seq, prompt, result)
             return reply({ ok: true })
           }
           if (mine()) {

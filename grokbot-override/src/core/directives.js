@@ -599,10 +599,13 @@ export function sentLineWords(words) {
 /** The line under a widget after its Send: `{ words, status }`. Status:
  *  'waiting' (held: the bot is busy, session.js sendIntent), 'updating' (sent;
  *  its turn runs), 'reading' (that turn ended; the page is read again),
- *  'updated', or 'failed' (the turn failed, was lost, or no end was seen in
- *  10 minutes: only the Sent words stay). The turn followed is the one the
- *  intent's own accepted submit started (sendIntent's `ended`), never a count
- *  of busy changes, so a turn queued ahead of it cannot pass for it. */
+ *  'updated', 'sent' (no receipt named its turn: only the Sent words, never
+ *  `Updated`, while the page is re-read after every turn end for 10 minutes),
+ *  or 'failed' (the turn failed, was lost, or no end was seen in 10 minutes:
+ *  only the Sent words stay). The turn followed is the one the intent's own
+ *  receipt names (its submission id or stored user row, matched against the
+ *  completion's `persisted_turn`; sendIntent's `ended`), never a count of
+ *  turn ends, so another turn cannot pass for it. */
 export function startSentLine(words, status = 'updating') {
   return { words: String(words || ''), status }
 }

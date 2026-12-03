@@ -191,7 +191,8 @@ In the override's chat a bot can show cards instead of describing things in pros
   A page's `window.hermes.send` / `data-hermes-send` message never goes out by itself: the exact text waits
   under the frame with **Send** and **Dismiss**. After **Send**, a line under the page says `Sent "…"`, then
   `Updating…` while the bot works on it, then `Updated` once the page has been read again and redrawn in
-  place. Text with hidden or control characters (or starting with `[system:`) is refused, not offered.
+  place. When Hermes cannot say which turn the send started, the line stays `Sent "…"` (never `Updated`) and
+  the page is read again after every turn for 10 minutes. Text with hidden or control characters (or starting with `[system:`) is refused, not offered.
 - **Email drafts need the kit's `email-drafts` agent plugin** ([`../email-drafts`](../email-drafts/README.md),
   per profile). A bot's `email_draft_create` result becomes a card like Grok Bot's, even with work rows hidden:
   the subject, From, "In reply to", editable To and Cc (placeholder `name@example.com`), the editable body with

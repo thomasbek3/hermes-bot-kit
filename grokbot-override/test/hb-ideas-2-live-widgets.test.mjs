@@ -102,7 +102,9 @@ test('loader-faithful: Send → "Sent" + Updating… → page re-read in place �
   const reads = []
   const { panes, workspaces, mount, errors, calls, emit } = await bootPlugin(t, {
     historyFor: previewMessage,
-    answers: { 'prompt.submit': () => ({ status: 'streaming' }) },
+    // The idle receipt names the stored row (`user_row_id`); the completion
+    // carries it back as `persisted_turn.user_row_id` (review r2 #3).
+    answers: { 'prompt.submit': () => ({ status: 'streaming', user_row_id: 31 }) },
     api: request => {
       const path = String(request.path)
       if (!path.startsWith('/api/fs/read-text')) return undefined
@@ -141,7 +143,7 @@ test('loader-faithful: Send → "Sent" + Updating… → page re-read in place �
   // The bot rewrites the page; the turn completes.
   version = 2
   emit({ type: 'message.start', session_id: 'rt-scholar', payload: {} })
-  emit({ type: 'message.complete', session_id: 'rt-scholar', payload: { text: 'Updated the chart.' } })
+  emit({ type: 'message.complete', session_id: 'rt-scholar', payload: { text: 'Updated the chart.', persisted_turn: { row_ids: [31, 32], complete: true, user_row_id: 31 } } })
   await waitFor(() => chatEl.querySelector('.gbo-preview-sent-state')?.textContent === 'Updated', 'Updated')
   assert.ok(reads.length > readsBefore, 're-read after the turn')
   const same = chatEl.querySelector('iframe.gbo-preview-frame')
