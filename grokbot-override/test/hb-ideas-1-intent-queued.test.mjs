@@ -32,7 +32,11 @@ function hermesLikeGateway() {
       return { status: 'queued' }
     }
   })
-  return { gw, stored }
+  const endTurn = () => {
+    running = false
+    gw.emit({ type: 'message.complete', session_id: 'rt-1', payload: { text: 'done' } })
+  }
+  return { gw, stored, endTurn }
 }
 
 test('an intent is always sent hidden AND queued, idle or busy', async () => {
@@ -47,16 +51,20 @@ test('an intent is always sent hidden AND queued, idle or busy', async () => {
   chat.dispose()
 })
 
-test('regression: an intent to a busy bot is held hidden, never a visible correction row', async () => {
-  const { gw, stored } = hermesLikeGateway()
+test('regression: an intent to a busy bot is held, then sent hidden, never a visible correction row', async () => {
+  const { gw, stored, endTurn } = hermesLikeGateway()
   const chat = createChatController(BOT, gw.deps)
   await chat.open()
   assert.equal(await chat.send('write the report'), true)
   assert.equal(chat.get().chat.busy, true, 'the bot is working')
+  const pending = chat.sendIntent('APPROVE c-9 send it')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(!gw.calls.some(c => c.method === 'prompt.submit' && c.params.text === 'APPROVE c-9 send it'), 'held while busy (review r1 #1)')
+  endTurn()
   const items = chat.get().chat.items.length
-  const result = await chat.sendIntent('APPROVE c-9 send it')
+  const result = await pending
   assert.equal(result.ok, true)
-  assert.equal(result.status, 'queued')
+  assert.equal(result.status, 'streaming', 'sent on the idle path')
   const submit = gw.calls.filter(c => c.method === 'prompt.submit').at(-1).params
   assert.equal(submit.queued, true)
   assert.equal(submit.display_kind, 'hidden')

@@ -174,6 +174,8 @@ const RETIRE_MAX_MS = 30 * 60_000
 const DELIVERY_CHECK_MS = 4_000
 const DELIVERY_CHECK_TRIES = 3
 const EVENT_BUFFER_MAX = 512
+// A card or widget intent waits at most this long for a busy bot (sendIntent).
+export const INTENT_HOLD_MAX_MS = 10 * 60_000
 
 // Every error verdict comes from core/outcomes.js (review override-v2-r3).
 export { isSessionGoneError, submitDelivery }
@@ -224,6 +226,8 @@ export function seedFromState(state) {
 function seedItems(seed) {
   return seed.rows.length ? rowsToItems(seed.rows) : seed.items
 }
+
+const errorItems = items => (Array.isArray(items) ? items.reduce((n, item) => n + (item?.kind === 'error' ? 1 : 0), 0) : 0)
 
 export function createChatController(bot, deps, options = {}) {
   const attachOnOpen = options.attachOnOpen !== false
@@ -343,6 +347,17 @@ export function createChatController(bot, deps, options = {}) {
   const staged = new Map()
   // Attachment ids a send in flight is staging or submitting right now.
   const inFlightFiles = new Map()
+  // Card and widget intents waiting until the bot is idle (sendIntent), in
+  // order; one is submitted at a time.
+  const heldIntents = []
+  let intentInFlight = null
+  let intentPumpQueued = false
+  // Turn ends this controller saw (busy -> idle), counted, with each end's
+  // verdict (no new error item) for the newest few: an intent follows the
+  // end of its own turn by number (turnEndWait).
+  let turnEnds = 0
+  const turnEndOk = new Map()
+  const turnWaits = new Set()
 
   const emit = () => {
     for (const listener of [...listeners]) {
@@ -357,6 +372,7 @@ export function createChatController(bot, deps, options = {}) {
     if (disposed) return
     state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) }
     emit()
+    if (heldIntents.length) queueIntentPump()
   }
   const setChat = update => set(s => ({ chat: update(s.chat) }))
   const route = (() => {
@@ -405,8 +421,10 @@ export function createChatController(bot, deps, options = {}) {
     if (TURN_EVENTS.has(type)) turnSeq += 1
     if (TEXT_EVENTS.has(type)) textSeq += 1
     const wasBusy = state.chat.busy
+    const errorsBefore = errorItems(state.chat.items)
     setChat(chat => applyEvent(chat, event, now()))
     if (!wasBusy && state.chat.busy) onTurnStarted()
+    if (wasBusy && !state.chat.busy) noteTurnEnd(errorItems(state.chat.items) <= errorsBefore)
     if (wasBusy && !state.chat.busy) onTurnSettled()
     // A folder or site request between turns: keep reading the queue until it is settled.
     else if (!state.chat.busy && type === 'approval.request') startApprovalPoll()
@@ -431,6 +449,7 @@ export function createChatController(bot, deps, options = {}) {
 
   /** Forget the runtime (and everything tied to it). */
   function dropRuntime(patch = {}) {
+    failTurnWaits()
     lastSeq = 0
     seqEpoch = ''
     approvalEpoch += 1
@@ -451,6 +470,9 @@ export function createChatController(bot, deps, options = {}) {
   function settleTurn(reason) {
     stopApprovalPoll()
     stopWatch()
+    // A turn the gateway says ended (no events reached us) counts as done;
+    // a lost session's turn as failed.
+    if (state.chat.busy) noteTurnEnd(reason === 'turn ended')
     turnSeq += 1
     setChat(chat => {
       const done = finishTurn(chat)
@@ -2256,6 +2278,7 @@ export function createChatController(bot, deps, options = {}) {
       holdFiles(files, -1)
       sendsInFlight -= 1
       maybeFinishRetire()
+      if (heldIntents.length) queueIntentPump()
     }
   }
 
@@ -2288,49 +2311,175 @@ export function createChatController(bot, deps, options = {}) {
   /** A card button or a preview widget speaking (Cards 7): a user turn the
    *  gateway stores as `display_kind: 'hidden'`, so no bubble is drawn and
    *  the card or widget updating is the visible answer (stock submit.ts).
-   *  Always sent with `queued: true` (idea from dantemoon1/hermes-bot, MIT):
-   *  Hermes keeps `hidden` only on a prompt that waits its turn. A busy bot's
-   *  default `display.busy_input_mode` (interrupt) or steer would otherwise
-   *  turn the text into a live correction, recorded without any display kind
-   *  (tui_gateway/session_auto_continue.py `_handle_busy_submit` →
-   *  `_ac_try_correction` → session_history.py `_record_inflight_correction`)
-   *  and drawn as a user bubble; `queued` forces the queue path, which writes
-   *  the row hidden (`_persist_queued_user_row(..., display_kind)`). Both
-   *  submit contracts take it (contracts/prompt_voice.py `queued`,
-   *  canonical_sessions.py CanonicalSubmitParams.queued); an idle session
-   *  starts the turn at once either way.
-   *  Up to 500 characters; never retried by itself. Resolves { ok, error }. */
-  async function sendIntent(text) {
+   *
+   *  Never submitted while the bot is busy. Hermes's legacy busy queue merges
+   *  text-only prompts into one envelope that keeps the FIRST prompt's display
+   *  kind (tui_gateway/session_auto_continue.py `_enqueue_prompt` merge,
+   *  `_persist_queued_user_row` rewrites that row's text), so a hidden intent
+   *  queued behind a visible prompt became part of a visible user bubble; and
+   *  without `queued` a busy bot's interrupt/steer mode records it as a visible
+   *  correction (`_ac_try_correction` → `_record_inflight_correction`). So the
+   *  intent is held here, in order, until the chat is idle with nothing of ours
+   *  in flight, then submitted on the idle path, which keeps `display_kind`
+   *  (tui_gateway/methods_prompt.py `prompt.submit`: `queued` is only read by
+   *  `_handle_busy_submit`; an idle session goes straight to
+   *  `_claim_submit_turn` / `_persist_session_row_for_submit(..., display_kind)`).
+   *  `queued: true` is still sent (idea from dantemoon1/hermes-bot, MIT): if a
+   *  turn starts between our idle check and the gateway receiving it, the busy
+   *  path then queues it as its own envelope instead of a visible correction.
+   *  The busy state is checked again right before the submit (after attach); a
+   *  bot that became busy meanwhile puts the intent back on hold. A session-
+   *  authority gateway admits each prompt as its own row with its own display
+   *  kind (gateway/session_authority.py `_submit`, pending rows' `display_kind`),
+   *  so nothing is merged there.
+   *
+   *  `hooks.onHeld(cancel)`: called once when the intent has to wait; `cancel()`
+   *  drops it (Dismiss). A closed chat or INTENT_HOLD_MAX_MS of waiting drops it
+   *  too. Up to 500 characters; never retried by itself. Resolves
+   *  `{ ok, status, error, ended }`; `ended` (when ok) resolves true when the
+   *  turn this intent started ends without a new error item, false when it
+   *  fails or its runtime is lost. */
+  async function sendIntent(text, hooks = {}) {
     const clean = String(text || '').trim()
     if (!clean) return { ok: false, error: 'Nothing to send' }
     if (clean.length > 500) return { ok: false, error: 'Too long' }
     const problem = intentTextProblem(clean)
     if (problem) return { ok: false, error: problem }
     if (!state.storedId || disposed) return { ok: false, error: 'This chat is closed' }
+    return new Promise(resolve => {
+      const entry = { text: clean, hooks: hooks || {}, resolve, held: false, cancelHold: null }
+      heldIntents.push(entry)
+      pumpIntents()
+    })
+  }
+
+  const intentBlocked = () => state.chat.busy || Boolean(intentInFlight) || sendsInFlight > 0
+
+  function queueIntentPump() {
+    if (intentPumpQueued) return
+    intentPumpQueued = true
+    Promise.resolve().then(() => {
+      intentPumpQueued = false
+      pumpIntents()
+    })
+  }
+
+  /** Settle a held intent (dropped, cancelled or closed). */
+  function dropIntent(entry, result) {
+    const at = heldIntents.indexOf(entry)
+    if (at >= 0) heldIntents.splice(at, 1)
+    entry.cancelHold?.()
+    entry.cancelHold = null
+    entry.resolve(result)
+  }
+
+  function holdIntent(entry) {
+    if (entry.held) return
+    entry.held = true
+    entry.cancelHold = setTimer(() => {
+      entry.cancelHold = null
+      if (heldIntents.includes(entry)) dropIntent(entry, { ok: false, error: 'the bot was still busy after 10 minutes' })
+    }, INTENT_HOLD_MAX_MS)
+    try {
+      entry.hooks.onHeld?.(() => {
+        if (heldIntents.includes(entry)) dropIntent(entry, { ok: false, error: 'Dismissed', dismissed: true })
+      })
+    } catch {
+      /* a broken hook never blocks the queue */
+    }
+  }
+
+  function pumpIntents() {
+    if (disposed) {
+      for (const entry of [...heldIntents]) dropIntent(entry, { ok: false, error: 'This chat is closed' })
+      return
+    }
+    if (!heldIntents.length) return
+    if (intentBlocked()) {
+      // The one being submitted right now is not waiting.
+      for (const entry of heldIntents) if (entry !== intentInFlight) holdIntent(entry)
+      return
+    }
+    const entry = heldIntents[0]
+    intentInFlight = entry
+    void submitIntent(entry).finally(() => {
+      intentInFlight = null
+      if (heldIntents.length) queueIntentPump()
+    })
+  }
+
+  async function submitIntent(entry) {
     const payload = { submissionId: newSubmissionId(), legacy: false, params: null, extra: { display_kind: 'hidden', queued: true } }
     const mark = () => undefined
-    const busyAtSubmit = state.chat.busy
     try {
       let runtimeId = await attach()
+      // The last point before the gateway sees it: a bot that became busy (or
+      // a chat that closed) while attaching keeps the intent on hold.
+      if (disposed) return
+      if (state.chat.busy || sendsInFlight > 0) return holdIntent(entry)
+      const at = heldIntents.indexOf(entry)
+      if (at < 0) return // dismissed while attaching
+      heldIntents.splice(at, 1)
+      entry.cancelHold?.()
+      entry.cancelHold = null
+      const endsBefore = turnEnds
       let receipt
       try {
-        receipt = await submitOnce(runtimeId, clean, [], mark, payload)
+        receipt = await submitOnce(runtimeId, entry.text, [], mark, payload)
       } catch (error) {
         if (!isRuntimeNotFoundRefusal(error)) throw error
         dropRuntime()
         runtimeId = await attach()
-        receipt = await submitOnce(runtimeId, clean, [], mark, payload)
+        receipt = await submitOnce(runtimeId, entry.text, [], mark, payload)
       }
       const status = String(receipt?.status || '')
-      const startsNow = status === 'queued' && !busyAtSubmit && Boolean(receipt?.submission_id || receipt?.admission_id)
-      if (status === 'streaming' || status === 'started' || !status || startsNow) {
+      const canonical = Boolean(receipt?.submission_id || receipt?.admission_id) && !receipt?.legacyAccepted
+      // A legacy `queued` (no admission echo) went through the busy queue: a
+      // turn started after our idle check, ours runs after it.
+      const behind = status === 'queued' && !canonical
+      const startsNow = status === 'streaming' || status === 'started' || !status || (status === 'queued' && canonical)
+      if (startsNow && !state.chat.busy && turnEnds === endsBefore) {
         set(s => ({ chat: { ...s.chat, busy: true } }))
         onTurnStarted()
       }
-      return { ok: true, status }
+      const ended = status === 'terminal' || status === 'unknown'
+        ? Promise.resolve(status === 'terminal')
+        : turnEndWait(runtimeId, endsBefore, behind ? 2 : 1)
+      entry.resolve({ ok: true, status, ended })
     } catch (error) {
-      return { ok: false, error: String(error?.message || error) }
+      dropIntent(entry, { ok: false, error: String(error?.message || error) })
     }
+  }
+
+  /** Resolves the verdict of turn end number `from + need` on `runtimeId`
+   *  (true: ended with no new error item), false when the runtime is lost or
+   *  the chat closes first. */
+  function turnEndWait(runtimeId, from, need) {
+    const target = from + need
+    if (turnEnds >= target) return Promise.resolve(turnEndOk.get(target) !== false)
+    return new Promise(resolve => {
+      turnWaits.add({ runtimeId, target, resolve })
+    })
+  }
+
+  function noteTurnEnd(ok) {
+    turnEnds += 1
+    turnEndOk.set(turnEnds, ok)
+    turnEndOk.delete(turnEnds - 8)
+    for (const wait of [...turnWaits]) {
+      if (wait.runtimeId !== state.runtimeId) {
+        turnWaits.delete(wait)
+        wait.resolve(false)
+      } else if (turnEnds >= wait.target) {
+        turnWaits.delete(wait)
+        wait.resolve(turnEndOk.get(wait.target) !== false)
+      }
+    }
+  }
+
+  function failTurnWaits() {
+    for (const wait of [...turnWaits]) wait.resolve(false)
+    turnWaits.clear()
   }
 
   /** A stored user row newer than what was loaded when the message was sent,
@@ -2520,6 +2669,8 @@ export function createChatController(bot, deps, options = {}) {
     retireCancel = null
     for (const cancel of deliveryChecks.values()) cancel()
     deliveryChecks.clear()
+    for (const entry of [...heldIntents]) dropIntent(entry, { ok: false, error: 'This chat is closed' })
+    failTurnWaits()
     payloads.clear()
     sends.clear()
     // Images still staged on the runtime (a refused send nobody resent, an

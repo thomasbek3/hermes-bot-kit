@@ -43347,22 +43347,15 @@ function inlinePreviewAssets(html, files) {
 function sentLineWords(words) {
   return String(words || "").split(/\s+/).filter(Boolean).join(" ");
 }
-function startSentLine(words, snapshot) {
-  return { words: String(words || ""), status: "updating", need: snapshot?.busy ? 2 : 1, ends: 0, wasBusy: Boolean(snapshot?.busy), errors: Number(snapshot?.errors) || 0 };
+function startSentLine(words, status = "updating") {
+  return { words: String(words || ""), status };
 }
-function stepSentLine(line, snapshot) {
-  if (!line || line.status !== "updating" || !snapshot) return line;
-  const busy = Boolean(snapshot.busy);
-  const ends = line.ends + (line.wasBusy && !busy ? 1 : 0);
-  if (ends >= line.need) return { ...line, ends, wasBusy: busy, status: (Number(snapshot.errors) || 0) > line.errors ? "failed" : "ended" };
-  if (ends === line.ends && busy === line.wasBusy) return line;
-  return { ...line, ends, wasBusy: busy };
-}
-function chatTurnSnapshot(state) {
-  const items = Array.isArray(state?.chat?.items) ? state.chat.items : [];
-  let errors = 0;
-  for (const item of items) if (item?.kind === "error") errors += 1;
-  return { busy: Boolean(state?.chat?.busy), errors };
+function sentLineState(line, botName) {
+  const status = line?.status;
+  if (status === "waiting") return `Waiting for ${String(botName || "").trim() || "the bot"} to finish…`;
+  if (status === "updating" || status === "reading") return "Updating…";
+  if (status === "updated") return "Updated";
+  return "";
 }
 
 // src/core/activity.js
@@ -44722,6 +44715,7 @@ var RETIRE_MAX_MS = 30 * 6e4;
 var DELIVERY_CHECK_MS = 4e3;
 var DELIVERY_CHECK_TRIES = 3;
 var EVENT_BUFFER_MAX = 512;
+var INTENT_HOLD_MAX_MS = 10 * 6e4;
 var IDEMPOTENT_EVENTS = /* @__PURE__ */ new Set([
   "approval.request",
   "approval.settled",
@@ -44754,6 +44748,7 @@ function seedFromState(state) {
 function seedItems(seed) {
   return seed.rows.length ? rowsToItems(seed.rows) : seed.items;
 }
+var errorItems = (items) => Array.isArray(items) ? items.reduce((n, item) => n + (item?.kind === "error" ? 1 : 0), 0) : 0;
 function createChatController(bot, deps, options = {}) {
   const attachOnOpen = options.attachOnOpen !== false;
   const seed = chatSeed(options.seed);
@@ -44842,6 +44837,12 @@ function createChatController(bot, deps, options = {}) {
   const sends = /* @__PURE__ */ new Map();
   const staged = /* @__PURE__ */ new Map();
   const inFlightFiles = /* @__PURE__ */ new Map();
+  const heldIntents = [];
+  let intentInFlight = null;
+  let intentPumpQueued = false;
+  let turnEnds = 0;
+  const turnEndOk = /* @__PURE__ */ new Map();
+  const turnWaits = /* @__PURE__ */ new Set();
   const emit = () => {
     for (const listener of [...listeners]) {
       try {
@@ -44854,6 +44855,7 @@ function createChatController(bot, deps, options = {}) {
     if (disposed) return;
     state = { ...state, ...typeof patch === "function" ? patch(state) : patch };
     emit();
+    if (heldIntents.length) queueIntentPump();
   };
   const setChat = (update) => set((s) => ({ chat: update(s.chat) }));
   const route = (() => {
@@ -44897,8 +44899,10 @@ function createChatController(bot, deps, options = {}) {
     if (TURN_EVENTS.has(type)) turnSeq += 1;
     if (TEXT_EVENTS.has(type)) textSeq += 1;
     const wasBusy = state.chat.busy;
+    const errorsBefore = errorItems(state.chat.items);
     setChat((chat) => applyEvent(chat, event, now()));
     if (!wasBusy && state.chat.busy) onTurnStarted();
+    if (wasBusy && !state.chat.busy) noteTurnEnd(errorItems(state.chat.items) <= errorsBefore);
     if (wasBusy && !state.chat.busy) onTurnSettled();
     else if (!state.chat.busy && type === "approval.request") startApprovalPoll();
   }
@@ -44917,6 +44921,7 @@ function createChatController(bot, deps, options = {}) {
     return Boolean(value) && (value === state.storedId || value === String(state.canonical?.id || ""));
   }
   function dropRuntime(patch = {}) {
+    failTurnWaits();
     lastSeq = 0;
     seqEpoch = "";
     approvalEpoch += 1;
@@ -44934,6 +44939,7 @@ function createChatController(bot, deps, options = {}) {
   function settleTurn(reason) {
     stopApprovalPoll();
     stopWatch();
+    if (state.chat.busy) noteTurnEnd(reason === "turn ended");
     turnSeq += 1;
     setChat((chat) => {
       const done = finishTurn(chat);
@@ -46382,6 +46388,7 @@ ${body}` : body);
       holdFiles(files, -1);
       sendsInFlight -= 1;
       maybeFinishRetire();
+      if (heldIntents.length) queueIntentPump();
     }
   }
   function settleReceipt(clientId, payload, status, files) {
@@ -46401,37 +46408,126 @@ ${body}` : body);
   async function send(text3, attachments = []) {
     return (await sendDraft(text3, attachments)).ok;
   }
-  async function sendIntent(text3) {
+  async function sendIntent(text3, hooks = {}) {
     const clean = String(text3 || "").trim();
     if (!clean) return { ok: false, error: "Nothing to send" };
     if (clean.length > 500) return { ok: false, error: "Too long" };
     const problem = intentTextProblem(clean);
     if (problem) return { ok: false, error: problem };
     if (!state.storedId || disposed) return { ok: false, error: "This chat is closed" };
+    return new Promise((resolve) => {
+      const entry = { text: clean, hooks: hooks || {}, resolve, held: false, cancelHold: null };
+      heldIntents.push(entry);
+      pumpIntents();
+    });
+  }
+  const intentBlocked = () => state.chat.busy || Boolean(intentInFlight) || sendsInFlight > 0;
+  function queueIntentPump() {
+    if (intentPumpQueued) return;
+    intentPumpQueued = true;
+    Promise.resolve().then(() => {
+      intentPumpQueued = false;
+      pumpIntents();
+    });
+  }
+  function dropIntent(entry, result) {
+    const at = heldIntents.indexOf(entry);
+    if (at >= 0) heldIntents.splice(at, 1);
+    entry.cancelHold?.();
+    entry.cancelHold = null;
+    entry.resolve(result);
+  }
+  function holdIntent(entry) {
+    if (entry.held) return;
+    entry.held = true;
+    entry.cancelHold = setTimer2(() => {
+      entry.cancelHold = null;
+      if (heldIntents.includes(entry)) dropIntent(entry, { ok: false, error: "the bot was still busy after 10 minutes" });
+    }, INTENT_HOLD_MAX_MS);
+    try {
+      entry.hooks.onHeld?.(() => {
+        if (heldIntents.includes(entry)) dropIntent(entry, { ok: false, error: "Dismissed", dismissed: true });
+      });
+    } catch {
+    }
+  }
+  function pumpIntents() {
+    if (disposed) {
+      for (const entry2 of [...heldIntents]) dropIntent(entry2, { ok: false, error: "This chat is closed" });
+      return;
+    }
+    if (!heldIntents.length) return;
+    if (intentBlocked()) {
+      for (const entry2 of heldIntents) if (entry2 !== intentInFlight) holdIntent(entry2);
+      return;
+    }
+    const entry = heldIntents[0];
+    intentInFlight = entry;
+    void submitIntent(entry).finally(() => {
+      intentInFlight = null;
+      if (heldIntents.length) queueIntentPump();
+    });
+  }
+  async function submitIntent(entry) {
     const payload = { submissionId: newSubmissionId(), legacy: false, params: null, extra: { display_kind: "hidden", queued: true } };
     const mark = () => void 0;
-    const busyAtSubmit = state.chat.busy;
     try {
       let runtimeId = await attach();
+      if (disposed) return;
+      if (state.chat.busy || sendsInFlight > 0) return holdIntent(entry);
+      const at = heldIntents.indexOf(entry);
+      if (at < 0) return;
+      heldIntents.splice(at, 1);
+      entry.cancelHold?.();
+      entry.cancelHold = null;
+      const endsBefore = turnEnds;
       let receipt;
       try {
-        receipt = await submitOnce(runtimeId, clean, [], mark, payload);
+        receipt = await submitOnce(runtimeId, entry.text, [], mark, payload);
       } catch (error) {
         if (!isRuntimeNotFoundRefusal(error)) throw error;
         dropRuntime();
         runtimeId = await attach();
-        receipt = await submitOnce(runtimeId, clean, [], mark, payload);
+        receipt = await submitOnce(runtimeId, entry.text, [], mark, payload);
       }
       const status = String(receipt?.status || "");
-      const startsNow = status === "queued" && !busyAtSubmit && Boolean(receipt?.submission_id || receipt?.admission_id);
-      if (status === "streaming" || status === "started" || !status || startsNow) {
+      const canonical2 = Boolean(receipt?.submission_id || receipt?.admission_id) && !receipt?.legacyAccepted;
+      const behind = status === "queued" && !canonical2;
+      const startsNow = status === "streaming" || status === "started" || !status || status === "queued" && canonical2;
+      if (startsNow && !state.chat.busy && turnEnds === endsBefore) {
         set((s) => ({ chat: { ...s.chat, busy: true } }));
         onTurnStarted();
       }
-      return { ok: true, status };
+      const ended = status === "terminal" || status === "unknown" ? Promise.resolve(status === "terminal") : turnEndWait(runtimeId, endsBefore, behind ? 2 : 1);
+      entry.resolve({ ok: true, status, ended });
     } catch (error) {
-      return { ok: false, error: String(error?.message || error) };
+      dropIntent(entry, { ok: false, error: String(error?.message || error) });
     }
+  }
+  function turnEndWait(runtimeId, from, need) {
+    const target = from + need;
+    if (turnEnds >= target) return Promise.resolve(turnEndOk.get(target) !== false);
+    return new Promise((resolve) => {
+      turnWaits.add({ runtimeId, target, resolve });
+    });
+  }
+  function noteTurnEnd(ok) {
+    turnEnds += 1;
+    turnEndOk.set(turnEnds, ok);
+    turnEndOk.delete(turnEnds - 8);
+    for (const wait of [...turnWaits]) {
+      if (wait.runtimeId !== state.runtimeId) {
+        turnWaits.delete(wait);
+        wait.resolve(false);
+      } else if (turnEnds >= wait.target) {
+        turnWaits.delete(wait);
+        wait.resolve(turnEndOk.get(wait.target) !== false);
+      }
+    }
+  }
+  function failTurnWaits() {
+    for (const wait of [...turnWaits]) wait.resolve(false);
+    turnWaits.clear();
   }
   function foundIn(tail, payload) {
     return tail.some((row, index) => row?.role === "user" && !payload.knownIds.has(rowIdentity(row, index)) && rowText(row).trim() === payload.body.trim());
@@ -46579,6 +46675,8 @@ ${body}` : body);
     retireCancel = null;
     for (const cancel of deliveryChecks.values()) cancel();
     deliveryChecks.clear();
+    for (const entry of [...heldIntents]) dropIntent(entry, { ok: false, error: "This chat is closed" });
+    failTurnWaits();
     payloads.clear();
     sends.clear();
     const runtimeId = state.runtimeId;
@@ -51853,6 +51951,8 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
 .gbo-preview-sent-words { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .gbo-preview-sent-state { flex: none; white-space: nowrap; }
 .gbo-preview-sent-state.is-updating { animation: gbo-preview-sent-pulse 1.4s ease-in-out infinite; }
+.gbo-preview-sent-state.is-waiting { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.gbo-preview-sent-dismiss { flex: none; }
 @keyframes gbo-preview-sent-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 @media (prefers-reduced-motion: reduce) { .gbo-preview-sent-state.is-updating { animation: none; } }
 .gbo-preview-wrap > .gbo-card-error { padding: 0 14px; }
@@ -57124,16 +57224,19 @@ function themeFor(el, given) {
 }
 var frameSeq = 0;
 var SENT_LINE_MAX_MS = 10 * 6e4;
-function SentLineView({ line }) {
+function SentLineView({ line, botName, onDismiss }) {
   const words = sentLineWords(line.words);
-  const state = line.status === "updating" || line.status === "ended" || line.status === "reading" ? "Updating…" : line.status === "updated" ? "Updated" : "";
-  return /* @__PURE__ */ jsxs7("div", { className: "gbo-preview-sent", role: "status", "aria-label": `Sent ${words}${state ? `, ${state.replace("…", "").toLowerCase()}` : ""}`, children: [
+  const state = sentLineState(line, botName);
+  const waiting = line.status === "waiting";
+  return /* @__PURE__ */ jsxs7("div", { className: "gbo-preview-sent", role: "status", "aria-label": `${waiting ? "Not sent yet" : "Sent"} ${words}${state ? `, ${state.replace("…", "").toLowerCase()}` : ""}`, children: [
     /* @__PURE__ */ jsxs7("span", { className: "gbo-preview-sent-words", title: line.words, children: [
-      "Sent “",
+      waiting ? "" : "Sent ",
+      "“",
       words,
       "”"
     ] }),
-    state ? /* @__PURE__ */ jsx8("span", { className: `gbo-preview-sent-state${state === "Updated" ? " is-done" : " is-updating"}`, children: state }) : null
+    state ? /* @__PURE__ */ jsx8("span", { className: `gbo-preview-sent-state${state === "Updated" ? " is-done" : waiting ? " is-waiting" : " is-updating"}`, children: state }) : null,
+    waiting && onDismiss ? /* @__PURE__ */ jsx8("button", { type: "button", className: "gbo-pill-btn gbo-preview-sent-dismiss", onClick: onDismiss, children: "Dismiss" }) : null
   ] });
 }
 function PreviewFrame({
@@ -57158,71 +57261,90 @@ function PreviewFrame({
   const [line, setLine] = React7.useState(null);
   const [sendError, setSendError] = React7.useState("");
   const lineRef = React7.useRef(null);
-  const follow = React7.useRef(null);
-  const rereadRef = useLatest(reread);
-  const scopeRef = useLatest(scope);
-  const stopFollowing = () => {
-    follow.current?.stop();
-    follow.current = null;
+  const sendSeq = React7.useRef(0);
+  const cancelHeld = React7.useRef(null);
+  const followTimer = React7.useRef(0);
+  const stopFollowTimer = () => {
+    if (followTimer.current) timers().clearTimeout(followTimer.current);
+    followTimer.current = 0;
   };
+  const rereadRef = useLatest(reread);
   const putLine = (next) => {
     lineRef.current = next;
     setLine(next);
   };
-  React7.useEffect(() => stopFollowing, []);
-  const followSend = (words) => {
-    stopFollowing();
-    const current = scopeRef.current;
-    if (typeof current.turnSnapshot !== "function" || typeof current.watchTurns !== "function") {
-      putLine({ ...startSentLine(words, { busy: false, errors: 0 }), status: "failed" });
-      return;
-    }
-    let alive = true;
-    putLine(startSentLine(words, current.turnSnapshot()));
-    const onSnapshot = (snapshot) => {
-      const was = lineRef.current;
-      if (!alive || !was) return;
-      const next = stepSentLine(was, snapshot);
-      if (next === was) return;
-      putLine(next);
-      if (next.status === "failed") return stop2();
-      if (next.status !== "ended") return;
-      stop2();
-      putLine({ ...next, status: "reading" });
-      const read = rereadRef.current;
-      void (read ? read() : Promise.resolve(false)).then(
-        (ok) => lineRef.current?.words === words && lineRef.current.status === "reading" && putLine({ ...next, status: ok ? "updated" : "failed" }),
-        () => lineRef.current?.words === words && lineRef.current.status === "reading" && putLine({ ...next, status: "failed" })
-      );
-    };
-    const unwatch = current.watchTurns(onSnapshot);
+  React7.useEffect(
+    () => () => {
+      sendSeq.current += 1;
+      stopFollowTimer();
+      cancelHeld.current?.();
+    },
+    []
+  );
+  const followTurn = (seq, words, ended) => {
+    const mine = () => sendSeq.current === seq;
+    if (!ended) return putLine(startSentLine(words, "failed"));
+    putLine(startSentLine(words, "updating"));
+    let settled = false;
+    stopFollowTimer();
     const timer = timers().setTimeout(() => {
-      if (alive && lineRef.current?.status === "updating") putLine({ ...lineRef.current, status: "failed" });
-      stop2();
+      if (followTimer.current === timer) followTimer.current = 0;
+      if (settled || !mine()) return;
+      settled = true;
+      putLine(startSentLine(words, "failed"));
     }, SENT_LINE_MAX_MS);
-    const stop2 = () => {
-      if (!alive) return;
-      alive = false;
-      unwatch();
-      timers().clearTimeout(timer);
-    };
-    follow.current = { stop: stop2 };
+    followTimer.current = timer;
+    void ended.then(
+      (ok) => {
+        if (settled || !mine()) return;
+        settled = true;
+        if (followTimer.current === timer) stopFollowTimer();
+        if (!ok) return putLine(startSentLine(words, "failed"));
+        putLine(startSentLine(words, "reading"));
+        const read = rereadRef.current;
+        void (read ? read() : Promise.resolve(false)).then(
+          (done) => mine() && putLine(startSentLine(words, done ? "updated" : "failed")),
+          () => mine() && putLine(startSentLine(words, "failed"))
+        );
+      },
+      () => {
+        if (settled || !mine()) return;
+        settled = true;
+        if (followTimer.current === timer) stopFollowTimer();
+        putLine(startSentLine(words, "failed"));
+      }
+    );
   };
   const sendFromFrame = React7.useCallback(
     (prompt, reply) => {
       setSendError("");
-      followSend(prompt);
-      void scope.sendIntent(prompt).then(
+      cancelHeld.current?.();
+      cancelHeld.current = null;
+      const seq = sendSeq.current += 1;
+      stopFollowTimer();
+      const mine = () => sendSeq.current === seq;
+      putLine(startSentLine(prompt, "updating"));
+      const onHeld = (cancel) => {
+        if (!mine()) return cancel();
+        cancelHeld.current = cancel;
+        putLine(startSentLine(prompt, "waiting"));
+      };
+      void scope.sendIntent(prompt, { onHeld }).then(
         (result) => {
-          if (!result.ok) {
-            stopFollowing();
-            putLine(null);
-            setSendError(!result.error ? "Not sent" : /^Not sent\b/.test(result.error) ? result.error : `Not sent: ${result.error}`);
+          if (mine()) cancelHeld.current = null;
+          if (result.ok) {
+            if (mine()) followTurn(seq, prompt, result.ended);
+            return reply({ ok: true });
           }
-          reply(result.ok ? { ok: true } : { ok: false, error: "undelivered" });
+          if (mine()) {
+            putLine(null);
+            if (!result.dismissed) setSendError(!result.error ? "Not sent" : /^Not sent\b/.test(result.error) ? result.error : `Not sent: ${result.error}`);
+          }
+          reply({ ok: false, error: result.dismissed ? "dismissed" : "undelivered" });
         },
         () => {
-          stopFollowing();
+          if (!mine()) return reply({ ok: false, error: "undelivered" });
+          cancelHeld.current = null;
           putLine(null);
           setSendError("Not sent");
           reply({ ok: false, error: "undelivered" });
@@ -57232,6 +57354,11 @@ function PreviewFrame({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [scope]
   );
+  const dismissHeld = () => {
+    const cancel = cancelHeld.current;
+    cancelHeld.current = null;
+    cancel?.();
+  };
   const replyTo = React7.useCallback(
     (id, ack) => {
       const source = frame.current?.contentWindow;
@@ -57303,7 +57430,7 @@ function PreviewFrame({
         /* @__PURE__ */ jsx8("button", { type: "button", className: "gbo-pill-btn", onClick: dismiss, children: "Dismiss" })
       ] })
     ] }) : null,
-    line && !pending ? /* @__PURE__ */ jsx8(SentLineView, { line }) : null,
+    line && !pending ? /* @__PURE__ */ jsx8(SentLineView, { line, botName: scope.botName, onDismiss: dismissHeld }) : null,
     sendError ? /* @__PURE__ */ jsx8("div", { className: "gbo-card-error", role: "alert", children: sendError }) : null
   ] });
 }
@@ -64410,10 +64537,9 @@ function Transcript({ state, bot, meta, onPrefill }) {
     () => !controller2 ? outer : state.storedId ? {
       bot,
       sessionId: String(state.storedId),
-      sendIntent: (text3) => controller2.sendIntent(text3),
-      recent: new Set(recentKey.split("|")),
-      turnSnapshot: () => chatTurnSnapshot(controller2.get()),
-      watchTurns: (listener) => controller2.subscribe(() => listener(chatTurnSnapshot(controller2.get())))
+      botName: displayName(bot, metaFor(bot)),
+      sendIntent: (text3, hooks) => controller2.sendIntent(text3, hooks),
+      recent: new Set(recentKey.split("|"))
     } : null,
     [bot, state.storedId, controller2, recentKey, outer]
   );

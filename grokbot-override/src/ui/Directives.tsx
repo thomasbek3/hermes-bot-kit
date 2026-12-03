@@ -36,10 +36,10 @@ import {
   PREVIEW_SWAP_GRACE_MS,
   inlinePreviewAssets,
   readPreviewAssets,
+  sentLineState,
   sentLineWords,
   splitDirectives,
   startSentLine,
-  stepSentLine,
   workspaceRelPath
 } from '../core/directives.js'
 import { choiceLetter } from '../core/prompts.js'
@@ -55,24 +55,31 @@ export interface DirectiveScope {
   bot: any
   /** The open chat's stored session id (file reads resolve against it). */
   sessionId: string
-  sendIntent: (text: string) => Promise<{ ok: boolean; error?: string }>
+  /** The bot's name as the chat shows it (the waiting line). */
+  botName?: string
+  /** Send a hidden intent (session.js sendIntent): held while the bot is
+   *  busy (`hooks.onHeld(cancel)`), then sent; `ended` resolves whether the
+   *  turn it started ended well. */
+  sendIntent: (text: string, hooks?: IntentHooks) => Promise<IntentResult>
   /** Item ids recent enough for their cards to keep polling. */
   recent: Set<string>
   /** Read results already known, by workspace path (the preview pages). */
   preload?: Record<string, any>
   /** The theme when it cannot be read from the page (the preview pages). */
   theme?: 'dark' | 'light'
-  /** The chat now, for a widget's sent line: working or not, and how many
-   *  error items it holds (a new one = the turn failed). */
-  turnSnapshot?: () => TurnSnapshot
-  /** Called with a fresh snapshot whenever the chat changes; returns the
-   *  unsubscribe. Without it a sent line shows no Updating / Updated. */
-  watchTurns?: (listener: (snapshot: TurnSnapshot) => void) => () => void
 }
 
-export interface TurnSnapshot {
-  busy: boolean
-  errors: number
+export interface IntentHooks {
+  onHeld?: (cancel: () => void) => void
+}
+
+export interface IntentResult {
+  ok: boolean
+  error?: string
+  dismissed?: boolean
+  status?: string
+  /** Without it (an older controller) a sent line shows no Updating / Updated. */
+  ended?: Promise<boolean>
 }
 
 export const DirectiveContext = React.createContext<DirectiveScope | null>(null)
@@ -337,20 +344,26 @@ let frameSeq = 0
  *  end this chat never saw). */
 const SENT_LINE_MAX_MS = 10 * 60_000
 
-type SentLine = { words: string; status: 'updating' | 'ended' | 'reading' | 'updated' | 'failed'; need: number; ends: number; wasBusy: boolean; errors: number }
+type SentLine = { words: string; status: 'waiting' | 'updating' | 'reading' | 'updated' | 'failed' }
 
 /** The line under a widget that sent its bot something: drawn by the app,
  *  never the page; the words on one line (all of them on hover) and how the
  *  page is getting on. */
-function SentLineView({ line }: { line: SentLine }) {
+function SentLineView({ line, botName, onDismiss }: { line: SentLine; botName?: string; onDismiss?: () => void }) {
   const words = sentLineWords(line.words)
-  const state = line.status === 'updating' || line.status === 'ended' || line.status === 'reading' ? 'Updating…' : line.status === 'updated' ? 'Updated' : ''
+  const state = sentLineState(line, botName)
+  const waiting = line.status === 'waiting'
   return (
-    <div className="gbo-preview-sent" role="status" aria-label={`Sent ${words}${state ? `, ${state.replace('…', '').toLowerCase()}` : ''}`}>
+    <div className="gbo-preview-sent" role="status" aria-label={`${waiting ? 'Not sent yet' : 'Sent'} ${words}${state ? `, ${state.replace('…', '').toLowerCase()}` : ''}`}>
       <span className="gbo-preview-sent-words" title={line.words}>
-        Sent “{words}”
+        {waiting ? '' : 'Sent '}“{words}”
       </span>
-      {state ? <span className={`gbo-preview-sent-state${state === 'Updated' ? ' is-done' : ' is-updating'}`}>{state}</span> : null}
+      {state ? <span className={`gbo-preview-sent-state${state === 'Updated' ? ' is-done' : waiting ? ' is-waiting' : ' is-updating'}`}>{state}</span> : null}
+      {waiting && onDismiss ? (
+        <button type="button" className="gbo-pill-btn gbo-preview-sent-dismiss" onClick={onDismiss}>
+          Dismiss
+        </button>
+      ) : null}
     </div>
   )
 }
@@ -392,73 +405,96 @@ function PreviewFrame({
   const [line, setLine] = React.useState<SentLine | null>(null)
   const [sendError, setSendError] = React.useState('')
   const lineRef = React.useRef<SentLine | null>(null)
-  const follow = React.useRef<{ stop: () => void } | null>(null)
-  const rereadRef = useLatest(reread)
-  const scopeRef = useLatest(scope)
-  const stopFollowing = () => {
-    follow.current?.stop()
-    follow.current = null
+  // The Send the line belongs to (a newer Send replaces it) and, while it is
+  // held, how to drop it (the line's Dismiss).
+  const sendSeq = React.useRef(0)
+  const cancelHeld = React.useRef<(() => void) | null>(null)
+  // The give-up timer of the turn the line follows.
+  const followTimer = React.useRef<any>(0)
+  const stopFollowTimer = () => {
+    if (followTimer.current) timers().clearTimeout(followTimer.current)
+    followTimer.current = 0
   }
+  const rereadRef = useLatest(reread)
   const putLine = (next: SentLine | null) => {
     lineRef.current = next
     setLine(next)
   }
-  React.useEffect(() => stopFollowing, [])
-  /** Start following the turn a Send is about to start: subscribed BEFORE the
-   *  request goes out, so a fast turn's end is not missed. */
-  const followSend = (words: string) => {
-    stopFollowing()
-    const current = scopeRef.current
-    if (typeof current.turnSnapshot !== 'function' || typeof current.watchTurns !== 'function') {
-      putLine({ ...startSentLine(words, { busy: false, errors: 0 }), status: 'failed' })
-      return
-    }
-    let alive = true
-    putLine(startSentLine(words, current.turnSnapshot()))
-    const onSnapshot = (snapshot: TurnSnapshot) => {
-      const was = lineRef.current
-      if (!alive || !was) return
-      const next = stepSentLine(was, snapshot) as SentLine
-      if (next === was) return
-      putLine(next)
-      if (next.status === 'failed') return stop()
-      if (next.status !== 'ended') return
-      stop()
-      putLine({ ...next, status: 'reading' })
-      const read = rereadRef.current
-      void (read ? read() : Promise.resolve(false)).then(
-        ok => lineRef.current?.words === words && lineRef.current.status === 'reading' && putLine({ ...next, status: ok ? 'updated' : 'failed' }),
-        () => lineRef.current?.words === words && lineRef.current.status === 'reading' && putLine({ ...next, status: 'failed' })
-      )
-    }
-    const unwatch = current.watchTurns(onSnapshot)
+  React.useEffect(
+    () => () => {
+      sendSeq.current += 1
+      stopFollowTimer()
+      cancelHeld.current?.()
+    },
+    []
+  )
+  /** After the intent's own submit was accepted: Updating… until the turn it
+   *  started ends (its `ended`), then the page is read again. No end within
+   *  SENT_LINE_MAX_MS: only the Sent words stay. */
+  const followTurn = (seq: number, words: string, ended: Promise<boolean> | undefined) => {
+    const mine = () => sendSeq.current === seq
+    if (!ended) return putLine(startSentLine(words, 'failed') as SentLine)
+    putLine(startSentLine(words, 'updating') as SentLine)
+    let settled = false
+    stopFollowTimer()
     const timer = timers().setTimeout(() => {
-      if (alive && lineRef.current?.status === 'updating') putLine({ ...lineRef.current, status: 'failed' })
-      stop()
+      if (followTimer.current === timer) followTimer.current = 0
+      if (settled || !mine()) return
+      settled = true
+      putLine(startSentLine(words, 'failed') as SentLine)
     }, SENT_LINE_MAX_MS)
-    const stop = () => {
-      if (!alive) return
-      alive = false
-      unwatch()
-      timers().clearTimeout(timer)
-    }
-    follow.current = { stop }
+    followTimer.current = timer
+    void ended.then(
+      ok => {
+        if (settled || !mine()) return
+        settled = true
+        if (followTimer.current === timer) stopFollowTimer()
+        if (!ok) return putLine(startSentLine(words, 'failed') as SentLine)
+        putLine(startSentLine(words, 'reading') as SentLine)
+        const read = rereadRef.current
+        void (read ? read() : Promise.resolve(false)).then(
+          done => mine() && putLine(startSentLine(words, done ? 'updated' : 'failed') as SentLine),
+          () => mine() && putLine(startSentLine(words, 'failed') as SentLine)
+        )
+      },
+      () => {
+        if (settled || !mine()) return
+        settled = true
+        if (followTimer.current === timer) stopFollowTimer()
+        putLine(startSentLine(words, 'failed') as SentLine)
+      }
+    )
   }
   const sendFromFrame = React.useCallback(
     (prompt: string, reply: (ack: any) => void) => {
       setSendError('')
-      followSend(prompt)
-      void scope.sendIntent(prompt).then(
+      cancelHeld.current?.()
+      cancelHeld.current = null
+      const seq = (sendSeq.current += 1)
+      stopFollowTimer()
+      const mine = () => sendSeq.current === seq
+      putLine(startSentLine(prompt, 'updating') as SentLine)
+      const onHeld = (cancel: () => void) => {
+        if (!mine()) return cancel()
+        cancelHeld.current = cancel
+        putLine(startSentLine(prompt, 'waiting') as SentLine)
+      }
+      void scope.sendIntent(prompt, { onHeld }).then(
         result => {
-          if (!result.ok) {
-            stopFollowing()
-            putLine(null)
-            setSendError(!result.error ? 'Not sent' : /^Not sent\b/.test(result.error) ? result.error : `Not sent: ${result.error}`)
+          if (mine()) cancelHeld.current = null
+          if (result.ok) {
+            if (mine()) followTurn(seq, prompt, result.ended)
+            return reply({ ok: true })
           }
-          reply(result.ok ? { ok: true } : { ok: false, error: 'undelivered' })
+          if (mine()) {
+            putLine(null)
+            if (!result.dismissed) setSendError(!result.error ? 'Not sent' : /^Not sent\b/.test(result.error) ? result.error : `Not sent: ${result.error}`)
+          }
+          reply({ ok: false, error: result.dismissed ? 'dismissed' : 'undelivered' })
         },
         () => {
-          stopFollowing()
+          if (!mine()) return reply({ ok: false, error: 'undelivered' })
+          cancelHeld.current = null
           putLine(null)
           setSendError('Not sent')
           reply({ ok: false, error: 'undelivered' })
@@ -468,6 +504,12 @@ function PreviewFrame({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [scope]
   )
+  /** The waiting line's Dismiss: the held intent is dropped, never sent. */
+  const dismissHeld = () => {
+    const cancel = cancelHeld.current
+    cancelHeld.current = null
+    cancel?.()
+  }
   const replyTo = React.useCallback(
     (id: number | null, ack: any) => {
       const source = frame.current?.contentWindow
@@ -550,7 +592,7 @@ function PreviewFrame({
           </div>
         </div>
       ) : null}
-      {line && !pending ? <SentLineView line={line} /> : null}
+      {line && !pending ? <SentLineView line={line} botName={scope.botName} onDismiss={dismissHeld} /> : null}
       {sendError ? (
         <div className="gbo-card-error" role="alert">
           {sendError}

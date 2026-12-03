@@ -509,31 +509,22 @@ export function sentLineWords(words) {
   return String(words || '').split(/\s+/).filter(Boolean).join(' ')
 }
 
-/** Follow the turn a widget's Send started, from chat snapshots
- *  `{ busy, errors }` (errors = the chat's error items). Sent while the bot
- *  was idle, the turn is the next end of work; sent while it was busy (the
- *  intent is queued, session.js sendIntent), the one after the turn then
- *  running. `status`: 'updating' until then, 'ended' when it ended with no
- *  new error item (the caller re-reads the page, then 'updated'), 'failed'. */
-export function startSentLine(words, snapshot) {
-  return { words: String(words || ''), status: 'updating', need: snapshot?.busy ? 2 : 1, ends: 0, wasBusy: Boolean(snapshot?.busy), errors: Number(snapshot?.errors) || 0 }
+/** The line under a widget after its Send: `{ words, status }`. Status:
+ *  'waiting' (held: the bot is busy, session.js sendIntent), 'updating' (sent;
+ *  its turn runs), 'reading' (that turn ended; the page is read again),
+ *  'updated', or 'failed' (the turn failed, was lost, or no end was seen in
+ *  10 minutes: only the Sent words stay). The turn followed is the one the
+ *  intent's own accepted submit started (sendIntent's `ended`), never a count
+ *  of busy changes, so a turn queued ahead of it cannot pass for it. */
+export function startSentLine(words, status = 'updating') {
+  return { words: String(words || ''), status }
 }
 
-export function stepSentLine(line, snapshot) {
-  if (!line || line.status !== 'updating' || !snapshot) return line
-  const busy = Boolean(snapshot.busy)
-  const ends = line.ends + (line.wasBusy && !busy ? 1 : 0)
-  if (ends >= line.need) return { ...line, ends, wasBusy: busy, status: (Number(snapshot.errors) || 0) > line.errors ? 'failed' : 'ended' }
-  if (ends === line.ends && busy === line.wasBusy) return line
-  return { ...line, ends, wasBusy: busy }
-}
-
-/** A chat controller's state as a sent line reads it: working or not, and
- *  how many error items the chat holds (reducer.js / history.js `kind:
- *  'error'`: a failed turn's card). */
-export function chatTurnSnapshot(state) {
-  const items = Array.isArray(state?.chat?.items) ? state.chat.items : []
-  let errors = 0
-  for (const item of items) if (item?.kind === 'error') errors += 1
-  return { busy: Boolean(state?.chat?.busy), errors }
+/** The state words of a sent line, or '' (Sent words only). */
+export function sentLineState(line, botName) {
+  const status = line?.status
+  if (status === 'waiting') return `Waiting for ${String(botName || '').trim() || 'the bot'} to finish…`
+  if (status === 'updating' || status === 'reading') return 'Updating…'
+  if (status === 'updated') return 'Updated'
+  return ''
 }

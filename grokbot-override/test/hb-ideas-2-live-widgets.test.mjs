@@ -10,7 +10,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
-  chatTurnSnapshot,
   inlinePreviewAssets,
   PREVIEW_ASSET_MAX_FILES,
   PREVIEW_CSP,
@@ -18,8 +17,8 @@ import {
   previewAssetRefs,
   readPreviewAssets,
   sentLineWords,
-  startSentLine,
-  stepSentLine
+  sentLineState,
+  startSentLine
 } from '../src/core/directives.js'
 import { bootPlugin, READY, waitFor } from './loader-boot.mjs'
 
@@ -77,25 +76,16 @@ test('inlinePreviewAssets: the tag replaced by its file; closing tags escaped; u
   assert.ok(PREVIEW_CSP.startsWith("default-src 'none'"), 'still no network')
 })
 
-test('the sent line follows the turn the Send started', () => {
-  // Idle bot: the next end of work is ours.
-  let line = startSentLine('buy  eth\nnow', { busy: false, errors: 0 })
+test('the sent line: waiting, Updating…, Updated; failed shows the Sent words only', () => {
+  const line = startSentLine('buy  eth\nnow')
   assert.equal(sentLineWords(line.words), 'buy eth now')
   assert.equal(line.status, 'updating')
-  line = stepSentLine(line, { busy: true, errors: 0 })
-  assert.equal(line.status, 'updating')
-  line = stepSentLine(line, { busy: false, errors: 0 })
-  assert.equal(line.status, 'ended', 'ended without a new error: re-read, then Updated')
-  // Busy bot: the intent is queued behind the running turn; ours is the next one.
-  line = startSentLine('x', { busy: true, errors: 1 })
-  line = stepSentLine(line, { busy: false, errors: 1 })
-  assert.equal(line.status, 'updating', 'the turn that was running ended; ours has not run yet')
-  line = stepSentLine(line, { busy: true, errors: 1 })
-  line = stepSentLine(line, { busy: false, errors: 2 })
-  assert.equal(line.status, 'failed', 'a new error item: the turn failed')
-  assert.equal(stepSentLine(line, { busy: true, errors: 2 }), line, 'settled lines do not move')
-  assert.deepEqual(chatTurnSnapshot({ chat: { busy: 1, items: [{ kind: 'error' }, { kind: 'assistant' }, { kind: 'error' }] } }), { busy: true, errors: 2 })
-  assert.deepEqual(chatTurnSnapshot(null), { busy: false, errors: 0 })
+  assert.equal(sentLineState(line, 'Scholar'), 'Updating…')
+  assert.equal(sentLineState(startSentLine('x', 'waiting'), 'Scholar'), 'Waiting for Scholar to finish…')
+  assert.equal(sentLineState(startSentLine('x', 'waiting'), ''), 'Waiting for the bot to finish…')
+  assert.equal(sentLineState(startSentLine('x', 'reading')), 'Updating…')
+  assert.equal(sentLineState(startSentLine('x', 'updated')), 'Updated')
+  assert.equal(sentLineState(startSentLine('x', 'failed')), '')
 })
 
 const previewMessage = profile => ({

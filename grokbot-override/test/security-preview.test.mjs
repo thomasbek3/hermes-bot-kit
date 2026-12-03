@@ -18,7 +18,7 @@ const previewMessage = profile => ({
 })
 
 test('loader-faithful: a preview page cannot send on its own; the user sees the text and clicks Send', { skip: !READY && 'dev dependencies not installed' }, async t => {
-  const { panes, workspaces, mount, errors, calls } = await bootPlugin(t, {
+  const { panes, workspaces, mount, errors, calls, emit } = await bootPlugin(t, {
     historyFor: previewMessage,
     answers: { 'prompt.submit': () => ({ status: 'streaming' }) },
     api: request => {
@@ -69,6 +69,9 @@ test('loader-faithful: a preview page cannot send on its own; the user sees the 
   assert.equal(submits()[0].params.text, 'say PANG')
   assert.equal(submits()[0].params.display_kind, 'hidden')
   await waitFor(() => acks.some(a => a?.id === 3 && a.ack?.ok === true), 'acked ok')
+  // Its turn ends: a later intent is never held behind it (review r1 #1).
+  const endTurn = () => emit({ type: 'message.complete', session_id: 'rt-scholar', payload: { text: 'ok' } })
+  endTurn()
 
   // A blur while focus is anywhere else does not count.
   await new Promise(resolve => setTimeout(resolve, 1050))
@@ -92,6 +95,7 @@ test('loader-faithful: a preview page cannot send on its own; the user sees the 
   ;[...chatEl.querySelectorAll('.gbo-preview-ask button')].find(b => b.textContent === 'Send').click()
   await waitFor(() => submits().length === 2, 'sent only after the host Send click')
   assert.equal(submits()[1].params.text, 'hover and focus')
+  endTurn()
 
   // A swap of the waiting text right before the click: that click sends
   // nothing; a click after the person has seen the new text sends it.

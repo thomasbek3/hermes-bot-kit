@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Grokbot Override: a widget or card click to a busy bot now waits.** Card and
+  `::preview` widget sends are hidden turns, but Hermes's busy queue merges a
+  text-only prompt into a visible one already waiting, so the click could still show
+  up inside a user bubble. Such a send is no longer submitted while the bot is busy:
+  it waits in the chat and goes out once the turn ends (one per turn, in order). A
+  widget's line says `Waiting for <bot> to finish…` with **Dismiss** meanwhile; a
+  closed chat or 10 minutes of waiting drops it with an error. `Updated` now follows
+  the turn that send started (by its own accepted submit), not the next end of work.
+  `src/core/session.js`, `src/core/directives.js`, `src/ui/Directives.tsx`,
+  `src/ui/Chat.tsx`; tests `grokbot-override/test/hb-ideas-1-intent-held.test.mjs`,
+  `hb-ideas-fix1-intent-turn.test.mjs`, `hb-ideas-fix1-widget-waiting.test.mjs`.
+
 - **Grokbot Override: Mark as read / Mark as unread.** A bot row's menu (right-click
   or ⋯) now has **Mark as unread** (the blue dot shows until you open the bot or mark
   it read) and **Mark as read**. Kept in the override's own unread store in plugin
