@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Grokbot Override: widget and card sends refuse hidden characters.** Text a
+  `::preview` widget or a card button asks to send is refused (with the chat's own
+  error line, nothing sent) when it holds bidi overrides, zero-width or other
+  invisible characters, control characters (tab and line break are fine), U+2800,
+  private-use or unassigned code points, or starts with `[system:`. Idea from
+  dantemoon1/hermes-bot (MIT). `src/core/directives.js`, `src/core/session.js`,
+  `src/ui/Directives.tsx`; tests `grokbot-override/test/hb-ideas-3-send-sanitizer*.test.mjs`.
+
 - **Grokbot Override: live `::preview` widgets.** After you click **Send** for a
   widget's text, a line under the widget says `Sent "<text>"`, then `Updating…`
   while the bot works on it, then `Updated` once the page has been read again and

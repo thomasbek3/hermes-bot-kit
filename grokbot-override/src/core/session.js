@@ -63,6 +63,7 @@
 import { canonicalIds, findCanonicalChat, openedSessionId } from './canonical.js'
 import { createCanonicalChat } from './create-chat.js'
 import { draftOwnerKey } from './drafts.js'
+import { intentTextProblem } from './directives.js'
 import {
   confirmedSends,
   historyToItems,
@@ -2224,6 +2225,8 @@ export function createChatController(bot, deps, options = {}) {
     const clean = String(text || '').trim()
     if (!clean) return { ok: false, error: 'Nothing to send' }
     if (clean.length > 500) return { ok: false, error: 'Too long' }
+    const problem = intentTextProblem(clean)
+    if (problem) return { ok: false, error: problem }
     if (!state.storedId || disposed) return { ok: false, error: 'This chat is closed' }
     const payload = { submissionId: newSubmissionId(), legacy: false, params: null, extra: { display_kind: 'hidden', queued: true } }
     const mark = () => undefined

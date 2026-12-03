@@ -453,7 +453,7 @@ function PreviewFrame({
           if (!result.ok) {
             stopFollowing()
             putLine(null)
-            setSendError(result.error ? `Not sent: ${result.error}` : 'Not sent')
+            setSendError(!result.error ? 'Not sent' : /^Not sent\b/.test(result.error) ? result.error : `Not sent: ${result.error}`)
           }
           reply(result.ok ? { ok: true } : { ok: false, error: 'undelivered' })
         },
@@ -500,7 +500,13 @@ function PreviewFrame({
       const reply = (ack: any) => {
         if (decision.id !== null) source.postMessage(previewAck(token, decision.id, ack), '*')
       }
-      if (decision.kind === 'reject') return reply(decision.ack)
+      if (decision.kind === 'reject') {
+        // Text the line under the frame could not show as it is: refused,
+        // and said so in the chat's own error style (never sent, never asked).
+        if ((decision as any).problem) setSendError((decision as any).problem)
+        return reply(decision.ack)
+      }
+      setSendError('')
       const now = Date.now()
       lastIntent.current = now
       const older = pendingRef.current

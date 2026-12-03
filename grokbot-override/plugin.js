@@ -43195,12 +43195,32 @@ function previewHeightFrom(data, token) {
   if (typeof h !== "number" || !Number.isFinite(h) || h <= 0) return null;
   return Math.min(PREVIEW_MAX_HEIGHT, Math.max(PREVIEW_MIN_HEIGHT, Math.ceil(h)));
 }
+var REFUSED_CHAR = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}⠀]/u;
+var PRESENTATION_SELECTOR = /^[︎️]$/;
+var EMOJI = /\p{Extended_Pictographic}|\p{Emoji_Presentation}/u;
+var INTENT_REFUSED_HIDDEN = "Not sent: it has hidden or control characters";
+var INTENT_REFUSED_SYSTEM = "Not sent: it looks like a system notice";
+function intentTextProblem(text3) {
+  const words = String(text3 ?? "").trim();
+  if (/^\[system:/i.test(words)) return INTENT_REFUSED_SYSTEM;
+  let previous = "";
+  for (const char of words) {
+    const prior = previous;
+    previous = char;
+    if (char === "\n" || char === "	") continue;
+    if (PRESENTATION_SELECTOR.test(char) && EMOJI.test(prior)) continue;
+    if (REFUSED_CHAR.test(char)) return INTENT_REFUSED_HIDDEN;
+  }
+  return "";
+}
 function previewIntentFrom(data, token, now, lastAcceptedAt) {
   if (!isObject(data) || data.type !== INTENT_TYPE || data.token !== token) return null;
   const id = typeof data.id === "number" && Number.isSafeInteger(data.id) ? data.id : null;
   const prompt = typeof data.prompt === "string" ? data.prompt.trim() : "";
   if (!prompt) return { kind: "reject", id, ack: { ok: false, error: "invalid" } };
   if (prompt.length > MAX_SEND_CHARS) return { kind: "reject", id, ack: { ok: false, error: "too_long", maxLength: MAX_SEND_CHARS } };
+  const problem = intentTextProblem(prompt);
+  if (problem) return { kind: "reject", id, ack: { ok: false, error: "refused" }, problem };
   const elapsed = now - lastAcceptedAt;
   if (lastAcceptedAt > 0 && elapsed < INTENT_THROTTLE_MS) return { kind: "reject", id, ack: { ok: false, error: "throttled", retryAfterMs: INTENT_THROTTLE_MS - elapsed } };
   return { kind: "accept", id, prompt };
@@ -46122,6 +46142,8 @@ ${body}` : body);
     const clean = String(text3 || "").trim();
     if (!clean) return { ok: false, error: "Nothing to send" };
     if (clean.length > 500) return { ok: false, error: "Too long" };
+    const problem = intentTextProblem(clean);
+    if (problem) return { ok: false, error: problem };
     if (!state.storedId || disposed) return { ok: false, error: "This chat is closed" };
     const payload = { submissionId: newSubmissionId(), legacy: false, params: null, extra: { display_kind: "hidden", queued: true } };
     const mark = () => void 0;
@@ -56828,7 +56850,7 @@ function PreviewFrame({
           if (!result.ok) {
             stopFollowing();
             putLine(null);
-            setSendError(result.error ? `Not sent: ${result.error}` : "Not sent");
+            setSendError(!result.error ? "Not sent" : /^Not sent\b/.test(result.error) ? result.error : `Not sent: ${result.error}`);
           }
           reply(result.ok ? { ok: true } : { ok: false, error: "undelivered" });
         },
@@ -56875,7 +56897,11 @@ function PreviewFrame({
       const reply = (ack) => {
         if (decision.id !== null) source.postMessage(previewAck(token, decision.id, ack), "*");
       };
-      if (decision.kind === "reject") return reply(decision.ack);
+      if (decision.kind === "reject") {
+        if (decision.problem) setSendError(decision.problem);
+        return reply(decision.ack);
+      }
+      setSendError("");
       const now = Date.now();
       lastIntent.current = now;
       const older = pendingRef.current;

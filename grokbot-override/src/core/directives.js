@@ -295,6 +295,36 @@ export function previewHeightFrom(data, token) {
   return Math.min(PREVIEW_MAX_HEIGHT, Math.max(PREVIEW_MIN_HEIGHT, Math.ceil(h)))
 }
 
+// What a widget or card may send (idea from dantemoon1/hermes-bot, MIT,
+// InlinePage.swift `mayBeSent`): only text the line under the widget can show
+// as it is. No control character but a tab or line break; nothing unseen
+// that shapes or hides text (a change of writing direction, a zero-width
+// joiner or space, a tag character, any other default-ignorable code point,
+// the blank Braille pattern U+2800); no private-use, surrogate or unassigned
+// code point; no line or paragraph separator; and not in the form of one of
+// Hermes's own notices to the bot (`[system: …`). A text or emoji
+// presentation selector (U+FE0E / U+FE0F) right after an emoji is allowed.
+const REFUSED_CHAR = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}⠀]/u
+const PRESENTATION_SELECTOR = /^[︎️]$/
+const EMOJI = /\p{Extended_Pictographic}|\p{Emoji_Presentation}/u
+export const INTENT_REFUSED_HIDDEN = 'Not sent: it has hidden or control characters'
+export const INTENT_REFUSED_SYSTEM = 'Not sent: it looks like a system notice'
+
+/** Why this text may not be sent from a widget or card, or '' when it may. */
+export function intentTextProblem(text) {
+  const words = String(text ?? '').trim()
+  if (/^\[system:/i.test(words)) return INTENT_REFUSED_SYSTEM
+  let previous = ''
+  for (const char of words) {
+    const prior = previous
+    previous = char
+    if (char === '\n' || char === '\t') continue
+    if (PRESENTATION_SELECTOR.test(char) && EMOJI.test(prior)) continue
+    if (REFUSED_CHAR.test(char)) return INTENT_REFUSED_HIDDEN
+  }
+  return ''
+}
+
 /** The intent gate: null unless OUR type and token; then accept (trimmed,
  *  never truncated) or reject with a reason the frame is told. */
 export function previewIntentFrom(data, token, now, lastAcceptedAt) {
@@ -303,6 +333,8 @@ export function previewIntentFrom(data, token, now, lastAcceptedAt) {
   const prompt = typeof data.prompt === 'string' ? data.prompt.trim() : ''
   if (!prompt) return { kind: 'reject', id, ack: { ok: false, error: 'invalid' } }
   if (prompt.length > MAX_SEND_CHARS) return { kind: 'reject', id, ack: { ok: false, error: 'too_long', maxLength: MAX_SEND_CHARS } }
+  const problem = intentTextProblem(prompt)
+  if (problem) return { kind: 'reject', id, ack: { ok: false, error: 'refused' }, problem }
   const elapsed = now - lastAcceptedAt
   if (lastAcceptedAt > 0 && elapsed < INTENT_THROTTLE_MS) return { kind: 'reject', id, ack: { ok: false, error: 'throttled', retryAfterMs: INTENT_THROTTLE_MS - elapsed } }
   return { kind: 'accept', id, prompt }
