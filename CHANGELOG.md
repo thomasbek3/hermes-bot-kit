@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Grokbot Override: a card or widget click to a busy bot stays hidden.** Card
+  buttons and `::preview` widget sends are hidden turns (`display_kind: 'hidden'`),
+  but Hermes keeps that only for a prompt that waits its turn: to a bot already
+  working, its default busy mode turned the text into a live correction stored with
+  no display kind, which showed as a user bubble. Intents now always go with
+  `queued: true` (an idle bot still starts at once). A new Bot Chat whose create is
+  refused for its `desktop` source (a host that did not translate it for the
+  session authority) is resent once as `gui`, the authority's name for the same
+  surface, instead of without a source (which built the bot for the terminal).
+  Idea from dantemoon1/hermes-bot (MIT, see `grokbot-override/NOTICE.md`).
+  `src/core/session.js`, `src/core/create-chat.js`; tests
+  `grokbot-override/test/hb-ideas-1-intent-queued.test.mjs`, `cards7-source.test.mjs`.
+
 - **Grokbot Override: folder, website and schedule approvals show what they ask.**
   Hermes v0.23.4 and newer send approval requests with a `kind`: a sandbox asking
   for a folder (`access`: `path`, read or read/write, a `risk` line) or a site

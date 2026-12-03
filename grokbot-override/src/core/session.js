@@ -2208,13 +2208,24 @@ export function createChatController(bot, deps, options = {}) {
   /** A card button or a preview widget speaking (Cards 7): a user turn the
    *  gateway stores as `display_kind: 'hidden'`, so no bubble is drawn and
    *  the card or widget updating is the visible answer (stock submit.ts).
+   *  Always sent with `queued: true` (idea from dantemoon1/hermes-bot, MIT):
+   *  Hermes keeps `hidden` only on a prompt that waits its turn. A busy bot's
+   *  default `display.busy_input_mode` (interrupt) or steer would otherwise
+   *  turn the text into a live correction, recorded without any display kind
+   *  (tui_gateway/session_auto_continue.py `_handle_busy_submit` →
+   *  `_ac_try_correction` → session_history.py `_record_inflight_correction`)
+   *  and drawn as a user bubble; `queued` forces the queue path, which writes
+   *  the row hidden (`_persist_queued_user_row(..., display_kind)`). Both
+   *  submit contracts take it (contracts/prompt_voice.py `queued`,
+   *  canonical_sessions.py CanonicalSubmitParams.queued); an idle session
+   *  starts the turn at once either way.
    *  Up to 500 characters; never retried by itself. Resolves { ok, error }. */
   async function sendIntent(text) {
     const clean = String(text || '').trim()
     if (!clean) return { ok: false, error: 'Nothing to send' }
     if (clean.length > 500) return { ok: false, error: 'Too long' }
     if (!state.storedId || disposed) return { ok: false, error: 'This chat is closed' }
-    const payload = { submissionId: newSubmissionId(), legacy: false, params: null, extra: { display_kind: 'hidden' } }
+    const payload = { submissionId: newSubmissionId(), legacy: false, params: null, extra: { display_kind: 'hidden', queued: true } }
     const mark = () => undefined
     const busyAtSubmit = state.chat.busy
     try {

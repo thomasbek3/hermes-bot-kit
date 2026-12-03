@@ -94,6 +94,16 @@ The T3 Code mark is T3 Code's own 32x32 favicon, embedded unchanged as a data: P
 Brand names and logos are trademarks of their owners; they appear only to identify the service a link opens,
 and no endorsement is implied. CC0 grants no trademark rights.
 
+## Hermes Bot by dantemoon1 (MIT)
+
+Source: https://github.com/dantemoon1/hermes-bot at commit `5dc645a` (a Swift macOS app). Copyright (c) 2026
+dantemoon1, MIT License. No code was copied: the ideas and protocol findings below were re-implemented in this
+kit's own JavaScript, and each file that adapts one names the project in a header comment.
+
+| Idea (their file) | Used in |
+|---|---|
+| A hidden widget/card intent is sent with `queued: true` so a busy bot keeps it hidden (`LiveChat.swift`); `gui` is the session authority's name for the desktop surface (`GatewayClient.swift` `interfaceKind`) | `src/core/session.js`, `src/core/create-chat.js` |
+
 ## The built file
 
 `plugin.js` is installed and shared as a single file, so `build.mjs` copies the full text of the kit's MIT

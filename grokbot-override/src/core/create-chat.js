@@ -41,7 +41,26 @@ export const KICKOFF_TEXT = 'Hey, tell me about yourself!'
 // Stock Desktop's create source (use-session-actions/session-create-request.ts):
 // the bot is told it is on the desktop chat surface, not the terminal UI.
 export const CREATE_SOURCE = 'desktop'
+// The session authority's name for that same surface. Its create contract
+// lists only 'cli' | 'tui' | 'gui' | 'acp' | 'tool' | 'oneshot' and defaults
+// to 'cli' (tui_gateway/contracts/canonical_sessions.py CanonicalCreateParams;
+// agent/session_source.py create_surface: "desktop is the Desktop's platform
+// name for the gui surface, which the create contract does not list"), and
+// maps 'gui' to the desktop agent surface (gateway/session_policy.py SURFACES).
+// Desktop's own client already rewrites a create to 'gui' on an authority
+// socket (apps/desktop/src/api/canonical-protocol.ts prepareCreate), so this
+// is only for a host that passed 'desktop' through and got it refused:
+// dropping the key would build the bot for the terminal ('cli'). Idea from
+// dantemoon1/hermes-bot (MIT), GatewayClient.swift interfaceKind.
+export const AUTHORITY_CREATE_SOURCE = 'gui'
 const KICKOFF_DELAY_MS = 400
+
+/** The corrected create params: when the refusal dropped our 'desktop'
+ *  source, say 'gui' instead (the authority's only desktop-surface name). */
+export function sourceCorrected(params, corrected) {
+  if (params?.source !== CREATE_SOURCE || !corrected || 'source' in corrected) return corrected
+  return { ...corrected, source: AUTHORITY_CREATE_SOURCE }
+}
 
 const creations = new Map()
 
@@ -88,7 +107,18 @@ export function createCanonicalChat(requestForBot, bot, { kickoff = false, kicko
       // without the named keys (never the profile).
       const corrected = withoutRefusedParams(error, params, ['profile'])
       if (!corrected) throw error
-      res = await create(corrected)
+      const renamed = sourceCorrected(params, corrected)
+      try {
+        res = await create(renamed)
+      } catch (again) {
+        // 'gui' refused too (a contract with no source at all): the last
+        // resort is today's resend without it. Refused before the handler,
+        // so nothing was minted; never a fourth create.
+        if (renamed === corrected) throw again
+        const bare = withoutRefusedParams(again, renamed, ['profile'])
+        if (!bare || 'source' in bare) throw again
+        res = await create(bare)
+      }
     }
     const sid = String(res?.stored_session_id || '')
     const runtime = String(res?.session_id || '')

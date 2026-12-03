@@ -43238,7 +43238,12 @@ function micErrorMessage(error) {
 // src/core/create-chat.js
 var KICKOFF_TEXT = "Hey, tell me about yourself!";
 var CREATE_SOURCE = "desktop";
+var AUTHORITY_CREATE_SOURCE = "gui";
 var KICKOFF_DELAY_MS = 400;
+function sourceCorrected(params, corrected) {
+  if (params?.source !== CREATE_SOURCE || !corrected || "source" in corrected) return corrected;
+  return { ...corrected, source: AUTHORITY_CREATE_SOURCE };
+}
 var creations = /* @__PURE__ */ new Map();
 function creationKey(bot) {
   const route = botConnectionRoute(bot);
@@ -43268,7 +43273,15 @@ function createCanonicalChat(requestForBot2, bot, { kickoff = false, kickoffText
     } catch (error) {
       const corrected = withoutRefusedParams(error, params, ["profile"]);
       if (!corrected) throw error;
-      res = await create(corrected);
+      const renamed = sourceCorrected(params, corrected);
+      try {
+        res = await create(renamed);
+      } catch (again) {
+        if (renamed === corrected) throw again;
+        const bare2 = withoutRefusedParams(again, renamed, ["profile"]);
+        if (!bare2 || "source" in bare2) throw again;
+        res = await create(bare2);
+      }
     }
     const sid = String(res?.stored_session_id || "");
     const runtime = String(res?.session_id || "");
@@ -45974,7 +45987,7 @@ ${body}` : body);
     if (!clean) return { ok: false, error: "Nothing to send" };
     if (clean.length > 500) return { ok: false, error: "Too long" };
     if (!state.storedId || disposed) return { ok: false, error: "This chat is closed" };
-    const payload = { submissionId: newSubmissionId(), legacy: false, params: null, extra: { display_kind: "hidden" } };
+    const payload = { submissionId: newSubmissionId(), legacy: false, params: null, extra: { display_kind: "hidden", queued: true } };
     const mark = () => void 0;
     const busyAtSubmit = state.chat.busy;
     try {
