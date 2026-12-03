@@ -59,8 +59,8 @@ settled card stays in place; C11). `::card{…}` and `::preview{…}` lines in t
 bot's own session (`src/core/directives.js`, `src/ui/Directives.tsx`): `card.v1` files read by REST relative to the
 session's working directory and re-read every 3 s until final, buttons and widget intents sent back as hidden user
 turns (always `queued: true`: Hermes keeps a prompt hidden only while it waits, and a busy bot's interrupt or steer
-mode would otherwise store it as a visible correction; idea from dantemoon1/hermes-bot, `test/hb-ideas-1-intent-queued.test.mjs`), previews in a frame sandboxed like stock's plus a no-network CSP, a widget intent sent at once only right
-after the user stepped into that frame (otherwise shown with Send / Dismiss), card rows showing their `send` text
+mode would otherwise store it as a visible correction; idea from dantemoon1/hermes-bot, `test/hb-ideas-1-intent-queued.test.mjs`), previews in a frame sandboxed like stock's plus a no-network CSP, a widget intent never sent by itself
+(always shown with Send / Dismiss, `test/security-preview.test.mjs`), card rows showing their `send` text
 when it differs from the label. Re-reads key by the bot's route, so the transcript does not jump
 while scrolling past a card. The generic skill that teaches bots the card format is `skills/agent-cards/SKILL.md`
 (installed on request by the kit's `install.sh`, `KIT_CARDS_SKILL=1`). Tests: `test/look-pass6.test.mjs`,
