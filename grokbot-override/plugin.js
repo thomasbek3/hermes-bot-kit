@@ -48999,6 +48999,24 @@ function skillRowAction(row, profile) {
   if (!p || !n) return { kind: "none", note: "This name can't be shown as a safe command; install it from Hermes's own Skills page." };
   return { kind: "command", command: `hermes -p ${p} skills install ${n}`, note: SKILL_BARE_NOTE };
 }
+var PROMPT_CHAT_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+var PROMPT_PROFILE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+function refreshPromptsArgv(profile, chatId) {
+  const p = String(profile || "");
+  const id = String(chatId || "");
+  if (!PROMPT_PROFILE.test(p) || !PROMPT_CHAT_ID.test(id)) return null;
+  return ["--profile", p, "sessions", "refresh-prompts", "--session", id, "--json"];
+}
+async function refreshChatPrompt(request2, bot, { chatId, profile } = {}) {
+  const argv = refreshPromptsArgv(profile, chatId);
+  if (!argv) return "skipped";
+  try {
+    const result = await request2(bot, "cli.exec", { argv, timeout: 30 });
+    return result && result.blocked !== true && result.code === 0 ? "refreshed" : "skipped";
+  } catch {
+    return "skipped";
+  }
+}
 
 // src/core/profileOps.js
 var NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -49852,6 +49870,11 @@ var confirmAsker = null;
 function setConfirmAsker(fn) {
   confirmAsker = fn;
 }
+function botChatIdForPrompt(bot) {
+  const open = app.chat.get();
+  if (open?.bot && rowKey(open.bot) === rowKey(bot) && open.storedId) return String(open.storedId);
+  return String(bot?.canonical_session?.id || bot?.canonical_session?.resolved_id || "");
+}
 async function saveAdvanced(bot, state) {
   const rows = app.roster.get().rows;
   let injected = Boolean(app.roster.get().protocolInjected);
@@ -49866,6 +49889,9 @@ async function saveAdvanced(bot, state) {
     confirm: confirmAsker || void 0
   });
   invalidateRoster();
+  if (state?.dirtySoul && res?.applied?.soul === true) {
+    void refreshChatPrompt(request, bot, { chatId: botChatIdForPrompt(bot), profile: backendTargetProfile(botConnectionRoute(bot), bot.name) });
+  }
   if (state?.dirtyModel) {
     if (res?.applied?.model === true) setBotModel(bot, { provider: String(state.provider || "").trim(), model: String(state.model || "").trim() });
     else void loadBotModel(bot, { force: true });

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Grokbot Override: personality edits apply from the next message.** After a
+  SOUL save, the bot's Bot Chat is asked to rebuild its system prompt on its next
+  turn (`hermes --profile <p> sessions refresh-prompts --session <id> --json` through
+  `cli.exec` on the bot's own route, with the backend profile name). Without that
+  command or `cli.exec` it is skipped silently and the old behaviour stays (the new
+  personality applies when the chat's agent next starts). Idea from
+  dantemoon1/hermes-bot (MIT). `src/core/profileConfig.js`, `src/ui/rosterActions.ts`;
+  test `grokbot-override/test/hb-ideas-5-soul-refresh.test.mjs`.
+
 - **Grokbot Override: roster rows say when a bot is waiting on you.** A bot blocked
   on you shows `Waiting for approval`, `Waiting for your answer`, `Waiting for a
   secret`, `Waiting for a password` or `Waiting to connect` instead of its last

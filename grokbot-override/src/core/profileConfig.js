@@ -220,3 +220,44 @@ export function skillRowAction(row, profile) {
   if (!p || !n) return { kind: 'none', note: "This name can't be shown as a safe command; install it from Hermes's own Skills page." }
   return { kind: 'command', command: `hermes -p ${p} skills install ${n}`, note: SKILL_BARE_NOTE }
 }
+
+// ── a personality edit applies now (idea from dantemoon1/hermes-bot, MIT,
+//    BotDetails.swift renewInstructions; re-implemented) ──────────────────
+//
+// A saved SOUL.md is read when a session's agent next builds its system
+// prompt; a continuing Bot Chat keeps the prompt it started with (to keep the
+// model's cache warm) until then. Hermes's CLI asks one session to rebuild
+// it on its next turn: `hermes --profile <p> sessions refresh-prompts
+// --session <id> --json` (hermes_cli/sessions_cmd.py `_cmd_refresh_prompts`,
+// a refresh epoch in the profile's state.db; it follows a compressed chat to
+// its lineage tip). There is no gateway method for it, so it goes through
+// `cli.exec` on the bot's own route, with the BACKEND profile name (a remote
+// bot's profile may be named differently on its machine). Only plain ids go
+// on the command line. A gateway without cli.exec, a CLI without the
+// subcommand, or any failure: nothing happens (today's behaviour: the new
+// personality applies when the chat's agent next starts).
+
+const PROMPT_CHAT_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
+const PROMPT_PROFILE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
+
+/** The argv, or null when the profile or chat id is not a plain id. */
+export function refreshPromptsArgv(profile, chatId) {
+  const p = String(profile || '')
+  const id = String(chatId || '')
+  if (!PROMPT_PROFILE.test(p) || !PROMPT_CHAT_ID.test(id)) return null
+  return ['--profile', p, 'sessions', 'refresh-prompts', '--session', id, '--json']
+}
+
+/** Ask the bot's Bot Chat to rebuild its prompt on its next turn. Resolves
+ *  'refreshed', or 'skipped' (no chat, not a plain id, blocked, a non-zero
+ *  exit such as an unknown subcommand, no cli.exec, any error). Never throws. */
+export async function refreshChatPrompt(request, bot, { chatId, profile } = {}) {
+  const argv = refreshPromptsArgv(profile, chatId)
+  if (!argv) return 'skipped'
+  try {
+    const result = await request(bot, 'cli.exec', { argv, timeout: 30 })
+    return result && result.blocked !== true && result.code === 0 ? 'refreshed' : 'skipped'
+  } catch {
+    return 'skipped'
+  }
+}

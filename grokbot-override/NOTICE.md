@@ -106,6 +106,7 @@ kit's own JavaScript, and each file that adapts one names the project in a heade
 | Live inline pages: the app's own "Sent … / Updating… / Updated" line and an in-place re-read after the turn (`InlinePage.swift`, `ChatView.swift`); sibling scripts and stylesheets inlined, with the same path rules and the 8-file / 5 MB limits (`PageFiles.swift`) | `src/core/directives.js`, `src/ui/Directives.tsx` |
 | The send check: what a page may send (`InlinePage.swift` `mayBeSent`) | `src/core/directives.js` `intentTextProblem` |
 | A row says what its bot waits for, and chats at work are looked over for waiting ones (`RosterModel.swift` `waitingText`, `rowPreview`, `lookForQuestions`) | `src/core/waiting.js`, `src/ui/Roster.tsx` |
+| A new soul taken up by the open chat on its next turn via Hermes's `sessions refresh-prompts` (`BotDetails.swift` `renewInstructions`) | `src/core/profileConfig.js`, `src/ui/rosterActions.ts` |
 
 ## The built file
 

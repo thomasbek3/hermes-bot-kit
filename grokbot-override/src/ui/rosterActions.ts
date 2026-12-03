@@ -7,7 +7,7 @@ import { botMetaKey, effectiveMeta, overlayEntry, pruneOverlay, readServerBotMet
 import { cronAddParams, cronEditUpdates, cronJobRestPath, cronRemoveParams, CRON_TRIGGER_REQUEST_TIMEOUT_MS, isStoredJobFor } from '../core/cronOps.js'
 import { APPROVAL_LABELS, createApprovalModes } from '../core/approvalMode.js'
 import { settingsFromConfig, sheetSavePlan, stepSucceeded } from '../core/modelSheet.js'
-import { applyAdvancedConfig, emptyAdvancedState, loadAdvanced } from '../core/profileConfig.js'
+import { applyAdvancedConfig, emptyAdvancedState, loadAdvanced, refreshChatPrompt } from '../core/profileConfig.js'
 import {
   capabilityPayload,
   composeSoul,
@@ -36,7 +36,7 @@ import {
 } from '../core/gatewayMeta.js'
 import { createSeen, nativeNotifications } from '../core/nativeNotify.js'
 import { displayName, rowKey } from '../core/roster.js'
-import { botRestScope, botWorkspaceOwnerKey, createBotRequester, resolveBotConnectionRoute, stockOpenTarget } from '../core/routing.js'
+import { backendTargetProfile, botConnectionRoute, botRestScope, botWorkspaceOwnerKey, createBotRequester, resolveBotConnectionRoute, stockOpenTarget } from '../core/routing.js'
 import { mergeUsage, usageFromEvent } from '../core/usage.js'
 import { activeConnection, app, backToOverride, beginStockHandoff, loadCron, metaFor, reloadRoster, selectBot } from './app'
 import { roster2, type BotModel, type BotModelSettings } from './rosterStores'
@@ -405,6 +405,14 @@ export function setConfirmAsker(fn: typeof confirmAsker) {
   confirmAsker = fn
 }
 
+/** The Bot Chat whose prompt a personality save refreshes: the open chat's
+ *  stored id when this bot is open, else its registry row. */
+function botChatIdForPrompt(bot: any) {
+  const open = app.chat.get() as any
+  if (open?.bot && rowKey(open.bot) === rowKey(bot) && open.storedId) return String(open.storedId)
+  return String(bot?.canonical_session?.id || bot?.canonical_session?.resolved_id || '')
+}
+
 export async function saveAdvanced(bot: any, state: any) {
   const rows = app.roster.get().rows
   // soul.ts: no protocol section when the backend injects it (data.ts:885
@@ -422,6 +430,12 @@ export async function saveAdvanced(bot: any, state: any) {
     confirm: confirmAsker || undefined
   })
   invalidateRoster()
+  // A saved personality applies from the Bot Chat's next turn, not only when
+  // its agent next starts (core/profileConfig.js refreshChatPrompt; skipped
+  // silently where cli.exec or the subcommand is missing).
+  if (state?.dirtySoul && res?.applied?.soul === true) {
+    void refreshChatPrompt(request, bot, { chatId: botChatIdForPrompt(bot), profile: backendTargetProfile(botConnectionRoute(bot), bot.name) })
+  }
   // The panel's Model row follows a model save from any of the screens.
   if (state?.dirtyModel) {
     if (res?.applied?.model === true) setBotModel(bot, { provider: String(state.provider || '').trim(), model: String(state.model || '').trim() })
