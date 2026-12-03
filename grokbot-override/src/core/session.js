@@ -1396,8 +1396,13 @@ export function createChatController(bot, deps, options = {}) {
   const earlyAsides = new Map()
   /** false once this gateway refused prompt.btw as an unknown method. */
   let btwServed = true
+  /** Aside card ids the person closed, recorded by card id (a task id may
+   *  not exist yet): a later receipt, error, answer or timeout for one of
+   *  them is ignored, so a dismissed card never comes back. */
+  const dismissedAsides = new Set()
 
   function asideItem(id, patch) {
+    if (dismissedAsides.has(id)) return
     setChat(chat => {
       const exists = chat.items.some(item => item.id === id)
       const items = exists ? chat.items.map(item => (item.id === id ? { ...item, ...patch } : item)) : [...chat.items, { kind: 'aside', id, at: now(), ...patch }]
@@ -1436,6 +1441,8 @@ export function createChatController(bot, deps, options = {}) {
     }
     const early = earlyAsides.get(task)
     earlyAsides.delete(task)
+    // Closed while prompt.btw was in flight: its answer is not waited for.
+    if (dismissedAsides.has(id)) return { ok: true }
     asides.set(task, id)
     if (early) onAsideAnswer(early)
     else {
@@ -1450,6 +1457,7 @@ export function createChatController(bot, deps, options = {}) {
 
   /** Close an aside card (it was never in the transcript). */
   function dismissAside(id) {
+    dismissedAsides.add(id)
     for (const [task, item] of asides) if (item === id) asides.delete(task)
     setChat(chat => ({ ...chat, items: chat.items.filter(item => !(item.kind === 'aside' && item.id === id)) }))
   }

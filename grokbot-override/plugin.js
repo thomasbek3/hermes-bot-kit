@@ -45727,7 +45727,9 @@ function createChatController(bot, deps, options = {}) {
   const asides = /* @__PURE__ */ new Map();
   const earlyAsides = /* @__PURE__ */ new Map();
   let btwServed = true;
+  const dismissedAsides = /* @__PURE__ */ new Set();
   function asideItem(id, patch) {
+    if (dismissedAsides.has(id)) return;
     setChat((chat) => {
       const exists = chat.items.some((item) => item.id === id);
       const items = exists ? chat.items.map((item) => item.id === id ? { ...item, ...patch } : item) : [...chat.items, { kind: "aside", id, at: now(), ...patch }];
@@ -45764,6 +45766,7 @@ function createChatController(bot, deps, options = {}) {
     }
     const early = earlyAsides.get(task);
     earlyAsides.delete(task);
+    if (dismissedAsides.has(id)) return { ok: true };
     asides.set(task, id);
     if (early) onAsideAnswer(early);
     else {
@@ -45776,6 +45779,7 @@ function createChatController(bot, deps, options = {}) {
     return { ok: true };
   }
   function dismissAside(id) {
+    dismissedAsides.add(id);
     for (const [task, item] of asides) if (item === id) asides.delete(task);
     setChat((chat) => ({ ...chat, items: chat.items.filter((item) => !(item.kind === "aside" && item.id === id)) }));
   }

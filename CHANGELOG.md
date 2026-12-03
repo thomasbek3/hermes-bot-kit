@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Grokbot Override: a dismissed `/btw` card stays closed.** Closing a side
+  question's card before the bot had acknowledged it no longer brings it back when
+  the acknowledgement, an error, the answer or the timeout arrives later.
+  `src/core/session.js`; test `grokbot-override/test/hb-ideas-fix1-btw-dismissed.test.mjs`.
+
 - **Grokbot Override: the "Waiting for…" scan reaches every bot.** Each background
   pass still asks about at most 3 bots, but at least one of them is a bot not yet
   known to be waiting, and both groups take turns, so with three bots already
