@@ -43305,10 +43305,14 @@ function previewAssetRefs(html, pageRel) {
     const key = `${asset.kind}:${asset.name}`;
     if (!path || seen.has(key)) continue;
     seen.add(key);
-    found.push({ kind: asset.kind, name: asset.name, path });
+    found.push({ kind: asset.kind, name: asset.name, path, module: asset.module, deferred: asset.deferred });
     if (found.length >= PREVIEW_ASSET_MAX_FILES) break;
   }
   return found;
+}
+function mixesModuleAndDefer(assets) {
+  const list = [...assets || []];
+  return list.some((asset) => asset?.kind === "script" && asset.module) && list.some((asset) => asset?.kind === "script" && asset.deferred);
 }
 var utf8Bytes = (text3) => typeof TextEncoder === "function" ? new TextEncoder().encode(text3).length : unescape(encodeURIComponent(text3)).length;
 function realFolderOf(path) {
@@ -43327,8 +43331,10 @@ async function readPreviewAssets(html, pageRel, read, { maxBytes = PREVIEW_ASSET
   const files = {};
   const folder = realFolderOf(pagePath);
   if (!folder) return files;
+  const refs = previewAssetRefs(html, pageRel);
+  if (mixesModuleAndDefer(refs)) return files;
   let left = maxBytes;
-  for (const ref of previewAssetRefs(html, pageRel)) {
+  for (const ref of refs) {
     if (left <= 0) break;
     let result;
     try {
@@ -43348,6 +43354,12 @@ async function readPreviewAssets(html, pageRel, read, { maxBytes = PREVIEW_ASSET
 function inlinePreviewAssets(html, files) {
   const doc = String(html || "");
   if (!files || !Object.keys(files).length) return doc;
+  const present = [];
+  for (const m of doc.matchAll(ASSET_TAG_RE)) {
+    const asset = assetOf(m[1], m[2]);
+    if (asset && typeof files[`${asset.kind}:${asset.name}`] === "string") present.push(asset);
+  }
+  if (mixesModuleAndDefer(present)) return doc;
   let bodyClose = -1;
   for (const m of doc.matchAll(/<\/body\s*>/gi)) bodyClose = m.index;
   const deferred = [];
@@ -43391,6 +43403,7 @@ function startSentLine(words, status = "updating") {
 function sentLineState(line, botName) {
   const status = line?.status;
   if (status === "waiting") return `Waiting for ${String(botName || "").trim() || "the bot"} to finish…`;
+  if (status === "sending") return "Sending…";
   if (status === "updating" || status === "reading") return "Updating…";
   if (status === "updated") return "Updated";
   return "";
@@ -44745,6 +44758,9 @@ var APPROVAL_POLL_MS = 2e3;
 var IDLE_REFRESH_MS = 15e3;
 var WATCH_FIRST_MS = 1e4;
 var ASIDE_WAIT_MS = 18e4;
+var EARLY_ASIDE_MAX = 8;
+var EARLY_ASIDE_TTL_MS = 6e4;
+var DISMISSED_ASIDE_TASKS_MAX = 64;
 var WATCH_MAX_MS = 6e4;
 var REATTACH_DELAYS_MS = [1e3, 5e3, 3e4];
 var RECONNECTING_NOTICE_MS = 1e4;
@@ -44766,6 +44782,8 @@ var DELIVERY_CHECK_MS = 4e3;
 var DELIVERY_CHECK_TRIES = 3;
 var EVENT_BUFFER_MAX = 512;
 var INTENT_HOLD_MAX_MS = 10 * 6e4;
+var INTENT_IDLE_RECHECK_MS = 1e3;
+var INTENT_IDLE_RECHECK_MAX_MS = 5e3;
 var IDEMPOTENT_EVENTS = /* @__PURE__ */ new Set([
   "approval.request",
   "approval.settled",
@@ -44890,9 +44908,12 @@ function createChatController(bot, deps, options = {}) {
   const heldIntents = [];
   let intentInFlight = null;
   let intentPumpQueued = false;
+  let idleRecheckCancel = null;
+  let idleRecheckDelay = INTENT_IDLE_RECHECK_MS;
   let turnEnds = 0;
-  const turnEndOk = /* @__PURE__ */ new Map();
+  const recentEnds = [];
   const turnWaits = /* @__PURE__ */ new Set();
+  const turnEndListeners = /* @__PURE__ */ new Set();
   const emit = () => {
     for (const listener of [...listeners]) {
       try {
@@ -44952,7 +44973,7 @@ function createChatController(bot, deps, options = {}) {
     const errorsBefore = errorItems(state.chat.items);
     setChat((chat) => applyEvent(chat, event, now()));
     if (!wasBusy && state.chat.busy) onTurnStarted();
-    if (wasBusy && !state.chat.busy) noteTurnEnd(errorItems(state.chat.items) <= errorsBefore);
+    if (wasBusy && !state.chat.busy) noteTurnEnd(errorItems(state.chat.items) <= errorsBefore, type === "message.complete" ? turnIdentity(event?.payload) : null);
     if (wasBusy && !state.chat.busy) onTurnSettled();
     else if (!state.chat.busy && type === "approval.request") startApprovalPoll();
   }
@@ -45726,6 +45747,7 @@ function createChatController(bot, deps, options = {}) {
   }
   const asides = /* @__PURE__ */ new Map();
   const earlyAsides = /* @__PURE__ */ new Map();
+  const dismissedAsideTasks = /* @__PURE__ */ new Set();
   let btwServed = true;
   const dismissedAsides = /* @__PURE__ */ new Set();
   function asideItem(id, patch) {
@@ -45736,12 +45758,34 @@ function createChatController(bot, deps, options = {}) {
       return { ...chat, items };
     });
   }
+  function forgetAsideTask(task) {
+    dismissedAsideTasks.delete(task);
+    dismissedAsideTasks.add(task);
+    while (dismissedAsideTasks.size > DISMISSED_ASIDE_TASKS_MAX) dismissedAsideTasks.delete(dismissedAsideTasks.values().next().value);
+    takeEarlyAside(task);
+  }
+  function takeEarlyAside(task) {
+    const early = earlyAsides.get(task);
+    if (!early) return void 0;
+    earlyAsides.delete(task);
+    early.cancel?.();
+    return early.payload;
+  }
+  function keepEarlyAside(task, payload) {
+    takeEarlyAside(task);
+    while (earlyAsides.size >= EARLY_ASIDE_MAX) takeEarlyAside(earlyAsides.keys().next().value);
+    const entry = { payload, cancel: null };
+    earlyAsides.set(task, entry);
+    entry.cancel = setTimer2(() => {
+      if (earlyAsides.get(task) === entry) earlyAsides.delete(task);
+    }, EARLY_ASIDE_TTL_MS);
+  }
   function onAsideAnswer(payload) {
     const task = String(payload?.task_id || "");
-    if (!task) return;
+    if (!task || dismissedAsideTasks.has(task)) return;
     const id = asides.get(task);
     if (!id) {
-      if (earlyAsides.size < 8) earlyAsides.set(task, payload);
+      keepEarlyAside(task, payload);
       return;
     }
     asides.delete(task);
@@ -45764,9 +45808,11 @@ function createChatController(bot, deps, options = {}) {
       asideItem(id, { running: false, error: "No side answer was started." });
       return { ok: true };
     }
-    const early = earlyAsides.get(task);
-    earlyAsides.delete(task);
-    if (dismissedAsides.has(id)) return { ok: true };
+    const early = takeEarlyAside(task);
+    if (dismissedAsides.has(id)) {
+      forgetAsideTask(task);
+      return { ok: true };
+    }
     asides.set(task, id);
     if (early) onAsideAnswer(early);
     else {
@@ -45780,7 +45826,11 @@ function createChatController(bot, deps, options = {}) {
   }
   function dismissAside(id) {
     dismissedAsides.add(id);
-    for (const [task, item] of asides) if (item === id) asides.delete(task);
+    for (const [task, item] of asides) {
+      if (item !== id) continue;
+      asides.delete(task);
+      forgetAsideTask(task);
+    }
     setChat((chat) => ({ ...chat, items: chat.items.filter((item) => !(item.kind === "aside" && item.id === id)) }));
   }
   function commandItem(id, patch) {
@@ -46498,6 +46548,7 @@ ${body}` : body);
       entry.cancelHold = null;
       if (heldIntents.includes(entry)) dropIntent(entry, { ok: false, error: "the bot was still busy after 10 minutes" });
     }, INTENT_HOLD_MAX_MS);
+    if (entry.dispatched) return;
     try {
       entry.hooks.onHeld?.(() => {
         if (heldIntents.includes(entry)) dropIntent(entry, { ok: false, error: "Dismissed", dismissed: true });
@@ -46505,16 +46556,31 @@ ${body}` : body);
     } catch {
     }
   }
+  function scheduleIdleRecheck() {
+    if (idleRecheckCancel || disposed || !heldIntents.length) return;
+    const delay = idleRecheckDelay;
+    idleRecheckDelay = Math.min(idleRecheckDelay * 2, INTENT_IDLE_RECHECK_MAX_MS);
+    idleRecheckCancel = setTimer2(function intentIdleRecheck() {
+      idleRecheckCancel = null;
+      pumpIntents();
+    }, delay);
+  }
+  function resetIdleRecheck() {
+    idleRecheckCancel?.();
+    idleRecheckCancel = null;
+    idleRecheckDelay = INTENT_IDLE_RECHECK_MS;
+  }
   function pumpIntents() {
     if (disposed) {
       for (const entry2 of [...heldIntents]) dropIntent(entry2, { ok: false, error: "This chat is closed" });
       return;
     }
-    if (!heldIntents.length) return;
+    if (!heldIntents.length) return resetIdleRecheck();
     if (intentBlocked()) {
       for (const entry2 of heldIntents) if (entry2 !== intentInFlight) holdIntent(entry2);
       return;
     }
+    if (idleRecheckCancel) return;
     const entry = heldIntents[0];
     intentInFlight = entry;
     void submitIntent(entry).finally(() => {
@@ -46522,62 +46588,139 @@ ${body}` : body);
       if (heldIntents.length) queueIntentPump();
     });
   }
-  async function submitIntent(entry) {
-    const payload = { submissionId: newSubmissionId(), legacy: false, params: null, extra: { display_kind: "hidden", queued: true } };
-    const mark = () => void 0;
+  async function serverIdle(runtimeId) {
     try {
-      let runtimeId = await attach();
-      if (disposed) return;
-      if (state.chat.busy || sendsInFlight > 0) return holdIntent(entry);
-      const at = heldIntents.indexOf(entry);
-      if (at < 0) return;
-      heldIntents.splice(at, 1);
-      entry.cancelHold?.();
-      entry.cancelHold = null;
+      const res = await deps.requestForBot(bot, "session.active_list", { profile: String(bot?.name || "default"), current_session_id: runtimeId });
+      if (!Array.isArray(res?.sessions)) return false;
+      const item = res.sessions.find((entry) => String(entry?.id || "") === runtimeId);
+      if (!item || String(item.status || "") !== "idle") return false;
+    } catch (error) {
+      if (!looksUnsupported(error)) return false;
+    }
+    if (disposed || runtimeId !== state.runtimeId) return false;
+    let snap;
+    try {
+      snap = await deps.requestForBot(bot, "session.resume", resumeParams(false), { timeoutMs: RESUME_TIMEOUT_MS });
+    } catch {
+      return false;
+    }
+    if (disposed || runtimeId !== state.runtimeId) return false;
+    if (String(snap?.session_id || "") !== runtimeId) {
+      void reconcile({ snapshot: true });
+      return false;
+    }
+    if (snap?.running || snap?.info?.running || snap?.queued) return false;
+    return !snap?.status || String(snap.status) === "idle";
+  }
+  async function submitIntent(entry) {
+    entry.payload = entry.payload || { submissionId: newSubmissionId(), legacy: false, params: null, extra: { display_kind: "hidden", queued: true } };
+    const payload = entry.payload;
+    const mark = () => void 0;
+    const stillHeld = () => heldIntents.includes(entry);
+    const busyHere = () => state.chat.busy || sendsInFlight > 0;
+    try {
+      const runtimeId = await attach();
+      if (disposed || !stillHeld()) return;
+      if (busyHere()) return holdIntent(entry);
+      const idle = await serverIdle(runtimeId);
+      if (disposed || !stillHeld()) return;
+      if (busyHere()) return holdIntent(entry);
+      if (!idle || runtimeId !== state.runtimeId) {
+        holdIntent(entry);
+        return scheduleIdleRecheck();
+      }
+      heldIntents.splice(heldIntents.indexOf(entry), 1);
+      if (!entry.dispatched) {
+        entry.dispatched = true;
+        try {
+          entry.hooks.onDispatch?.();
+        } catch {
+        }
+      }
       const endsBefore = turnEnds;
       let receipt;
       try {
         receipt = await submitOnce(runtimeId, entry.text, [], mark, payload);
       } catch (error) {
-        if (!isRuntimeNotFoundRefusal(error)) throw error;
+        if (!isRuntimeNotFoundRefusal(error) || entry.reattached) throw error;
+        entry.reattached = true;
         dropRuntime();
-        runtimeId = await attach();
-        receipt = await submitOnce(runtimeId, entry.text, [], mark, payload);
+        if (disposed) throw new Error("This chat is closed");
+        heldIntents.unshift(entry);
+        return;
       }
+      entry.cancelHold?.();
+      entry.cancelHold = null;
+      idleRecheckDelay = INTENT_IDLE_RECHECK_MS;
       const status = String(receipt?.status || "");
       const canonical2 = Boolean(receipt?.submission_id || receipt?.admission_id) && !receipt?.legacyAccepted;
-      const behind = status === "queued" && !canonical2;
       const startsNow = status === "streaming" || status === "started" || !status || status === "queued" && canonical2;
       if (startsNow && !state.chat.busy && turnEnds === endsBefore) {
         set((s) => ({ chat: { ...s.chat, busy: true } }));
         onTurnStarted();
       }
-      const ended = status === "terminal" || status === "unknown" ? Promise.resolve(status === "terminal") : turnEndWait(runtimeId, endsBefore, behind ? 2 : 1);
-      entry.resolve({ ok: true, status, ended });
+      const key = intentTurnKey(receipt, payload, canonical2);
+      const ended = status === "terminal" || status === "unknown" ? Promise.resolve(status === "terminal") : key ? turnEndWait(runtimeId, endsBefore, key) : null;
+      entry.resolve({ ok: true, status, ...ended ? { ended } : {}, onTurnEnd });
     } catch (error) {
       dropIntent(entry, { ok: false, error: String(error?.message || error) });
     }
   }
-  function turnEndWait(runtimeId, from, need) {
-    const target = from + need;
-    if (turnEnds >= target) return Promise.resolve(turnEndOk.get(target) !== false);
+  function intentTurnKey(receipt, payload, canonical2) {
+    if (canonical2 && payload?.submissionId) return { submissionId: String(payload.submissionId) };
+    const row = receipt?.user_row_id;
+    return Number.isInteger(row) ? { row } : null;
+  }
+  function turnIdentity(payload) {
+    const persisted = payload?.persisted_turn;
+    if (!persisted || typeof persisted !== "object") return null;
+    const submissionId = typeof persisted.submission_id === "string" ? persisted.submission_id : "";
+    const rows = [persisted.user_row_id, ...Array.isArray(persisted.user_row_ids) ? persisted.user_row_ids : []].filter(Number.isInteger);
+    return { submissionId, rows };
+  }
+  function turnVerdict(key, ident) {
+    if (key.submissionId) return !ident?.submissionId ? "unknown" : ident.submissionId === key.submissionId ? "mine" : "other";
+    return !ident?.rows?.length ? "unknown" : ident.rows.includes(key.row) ? "mine" : "other";
+  }
+  function turnEndWait(runtimeId, from, key) {
+    for (const end of recentEnds) {
+      if (end.n <= from) continue;
+      if (end.runtimeId !== runtimeId) return Promise.resolve(false);
+      const verdict = turnVerdict(key, end.ident);
+      if (verdict === "mine") return Promise.resolve(end.ok);
+      if (verdict === "unknown") return Promise.resolve("unknown");
+    }
     return new Promise((resolve) => {
-      turnWaits.add({ runtimeId, target, resolve });
+      turnWaits.add({ runtimeId, key, resolve });
     });
   }
-  function noteTurnEnd(ok) {
+  function noteTurnEnd(ok, ident = null) {
+    resetIdleRecheck();
     turnEnds += 1;
-    turnEndOk.set(turnEnds, ok);
-    turnEndOk.delete(turnEnds - 8);
+    recentEnds.push({ n: turnEnds, ok, ident, runtimeId: state.runtimeId });
+    if (recentEnds.length > 8) recentEnds.shift();
     for (const wait of [...turnWaits]) {
       if (wait.runtimeId !== state.runtimeId) {
         turnWaits.delete(wait);
         wait.resolve(false);
-      } else if (turnEnds >= wait.target) {
-        turnWaits.delete(wait);
-        wait.resolve(turnEndOk.get(wait.target) !== false);
+        continue;
+      }
+      const verdict = turnVerdict(wait.key, ident);
+      if (verdict === "other") continue;
+      turnWaits.delete(wait);
+      wait.resolve(verdict === "mine" ? ok : "unknown");
+    }
+    for (const listener of [...turnEndListeners]) {
+      try {
+        listener(ok);
+      } catch {
       }
     }
+  }
+  function onTurnEnd(listener) {
+    if (disposed || typeof listener !== "function") return () => void 0;
+    turnEndListeners.add(listener);
+    return () => turnEndListeners.delete(listener);
   }
   function failTurnWaits() {
     for (const wait of [...turnWaits]) wait.resolve(false);
@@ -46730,7 +46873,10 @@ ${body}` : body);
     for (const cancel of deliveryChecks.values()) cancel();
     deliveryChecks.clear();
     for (const entry of [...heldIntents]) dropIntent(entry, { ok: false, error: "This chat is closed" });
+    idleRecheckCancel?.();
+    idleRecheckCancel = null;
     failTurnWaits();
+    turnEndListeners.clear();
     payloads.clear();
     sends.clear();
     const runtimeId = state.runtimeId;
@@ -57282,9 +57428,10 @@ function SentLineView({ line, botName, onDismiss }) {
   const words = sentLineWords(line.words);
   const state = sentLineState(line, botName);
   const waiting = line.status === "waiting";
-  return /* @__PURE__ */ jsxs7("div", { className: "gbo-preview-sent", role: "status", "aria-label": `${waiting ? "Not sent yet" : "Sent"} ${words}${state ? `, ${state.replace("…", "").toLowerCase()}` : ""}`, children: [
+  const unsent = waiting || line.status === "sending";
+  return /* @__PURE__ */ jsxs7("div", { className: "gbo-preview-sent", role: "status", "aria-label": `${waiting ? "Not sent yet" : unsent ? "Sending" : "Sent"} ${words}${state && line.status !== "sending" ? `, ${state.replace("…", "").toLowerCase()}` : ""}`, children: [
     /* @__PURE__ */ jsxs7("span", { className: "gbo-preview-sent-words", title: line.words, children: [
-      waiting ? "" : "Sent ",
+      unsent ? "" : "Sent ",
       "“",
       words,
       "”"
@@ -57318,9 +57465,12 @@ function PreviewFrame({
   const sendSeq = React7.useRef(0);
   const cancelHeld = React7.useRef(null);
   const followTimer = React7.useRef(0);
+  const followEnds = React7.useRef(null);
   const stopFollowTimer = () => {
     if (followTimer.current) timers().clearTimeout(followTimer.current);
     followTimer.current = 0;
+    followEnds.current?.();
+    followEnds.current = null;
   };
   const rereadRef = useLatest(reread);
   const putLine = (next) => {
@@ -57335,14 +57485,34 @@ function PreviewFrame({
     },
     []
   );
-  const followTurn = (seq, words, ended) => {
+  const followUnnamed = (seq, words, onTurnEnd, readNow) => {
     const mine = () => sendSeq.current === seq;
-    if (!ended) return putLine(startSentLine(words, "failed"));
+    putLine(startSentLine(words, "sent"));
+    const read = () => {
+      if (mine()) void rereadRef.current?.()?.catch?.(() => void 0);
+    };
+    if (readNow) read();
+    if (!onTurnEnd || followEnds.current) return;
+    followEnds.current = onTurnEnd(() => read());
+    if (!followTimer.current) {
+      const timer = timers().setTimeout(() => {
+        if (followTimer.current === timer) stopFollowTimer();
+      }, SENT_LINE_MAX_MS);
+      followTimer.current = timer;
+    }
+  };
+  const followTurn = (seq, words, result) => {
+    const mine = () => sendSeq.current === seq;
+    const ended = result.ended;
+    stopFollowTimer();
+    if (!ended) {
+      if (result.onTurnEnd) return followUnnamed(seq, words, result.onTurnEnd, false);
+      return putLine(startSentLine(words, "failed"));
+    }
     putLine(startSentLine(words, "updating"));
     let settled = false;
-    stopFollowTimer();
     const timer = timers().setTimeout(() => {
-      if (followTimer.current === timer) followTimer.current = 0;
+      if (followTimer.current === timer) stopFollowTimer();
       if (settled || !mine()) return;
       settled = true;
       putLine(startSentLine(words, "failed"));
@@ -57352,6 +57522,7 @@ function PreviewFrame({
       (ok) => {
         if (settled || !mine()) return;
         settled = true;
+        if (ok === "unknown") return followUnnamed(seq, words, result.onTurnEnd, true);
         if (followTimer.current === timer) stopFollowTimer();
         if (!ok) return putLine(startSentLine(words, "failed"));
         putLine(startSentLine(words, "reading"));
@@ -57377,17 +57548,22 @@ function PreviewFrame({
       const seq = sendSeq.current += 1;
       stopFollowTimer();
       const mine = () => sendSeq.current === seq;
-      putLine(startSentLine(prompt, "updating"));
+      putLine(startSentLine(prompt, "sending"));
       const onHeld = (cancel) => {
         if (!mine()) return cancel();
         cancelHeld.current = cancel;
         putLine(startSentLine(prompt, "waiting"));
       };
-      void scope.sendIntent(prompt, { onHeld }).then(
+      const onDispatch = () => {
+        if (!mine()) return;
+        cancelHeld.current = null;
+        putLine(startSentLine(prompt, "sending"));
+      };
+      void scope.sendIntent(prompt, { onHeld, onDispatch }).then(
         (result) => {
           if (mine()) cancelHeld.current = null;
           if (result.ok) {
-            if (mine()) followTurn(seq, prompt, result.ended);
+            if (mine()) followTurn(seq, prompt, result);
             return reply({ ok: true });
           }
           if (mine()) {
