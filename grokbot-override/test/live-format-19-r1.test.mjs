@@ -164,6 +164,15 @@ const BOT = {
 }
 
 const settle = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms))
+/** Wait until `check()` is true (the throttled flush ran), polling; a loaded
+ *  machine may run the throttle timer late, so no fixed sleep is assumed. */
+async function until(check, what, ms = 5000) {
+  const end = Date.now() + ms
+  while (!check()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`)
+    await settle(10)
+  }
+}
 
 function mountBody(e, { files = {}, strict = false } = {}) {
   const { m, React, createRoot, flushSync } = e
@@ -289,10 +298,10 @@ test('LF-R1-009: under StrictMode the stream keeps updating', { skip }, async t 
   const draw = (text, streaming) => flushSync(() => root.render(React.createElement(React.StrictMode, null, React.createElement(Probe, { text, streaming }))))
   draw('one', true)
   draw('one two', true)
-  await settle(m.STREAM_RENDER_MS + 30)
+  await until(() => container.textContent === 'one two', 'the first flush')
   assert.equal(container.textContent, 'one two')
   draw('one two three', true)
-  await settle(m.STREAM_RENDER_MS + 30)
+  await until(() => container.textContent === 'one two three', 'the next flush')
   assert.equal(container.textContent, 'one two three')
   draw('one two three four', false)
   assert.equal(container.textContent, 'one two three four', 'done: the full text at once')
@@ -301,7 +310,7 @@ test('LF-R1-009: under StrictMode the stream keeps updating', { skip }, async t 
   const view = mountBody(e, { strict: true })
   view.draw('Hello')
   view.draw('Hello **world')
-  await settle(m.STREAM_RENDER_MS + 30)
+  await until(() => view.container.querySelector('strong')?.textContent === 'world', 'the streamed bold text')
   assert.equal(view.container.querySelector('strong')?.textContent, 'world')
   view.unmount()
 })
