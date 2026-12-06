@@ -33,10 +33,11 @@ if [ ! -f "${LIST}" ]; then
 fi
 
 hash_file() {
+  # Print "<hash>  <path>" ourselves: on Windows both tools write "<hash> *<path>".
   if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 -- "$1"
+    printf '%s  %s\n' "$(shasum -a 256 -- "$1" | awk '{print $1}')" "$1"
   elif command -v sha256sum >/dev/null 2>&1; then
-    sha256sum -- "$1"
+    printf '%s  %s\n' "$(sha256sum -- "$1" | awk '{print $1}')" "$1"
   else
     echo "make-manifest.sh: need shasum or sha256sum" >&2
     exit 1

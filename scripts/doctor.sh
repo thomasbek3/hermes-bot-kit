@@ -271,6 +271,7 @@ if [ ${#APPS[@]} -eq 0 ]; then
   case "${OS_KIND}" in
     mac) fix desktop "Hermes Desktop: not found in /Applications or ~/Applications" \
       "install it from https://github.com/NousResearch/hermes-agent (drag Hermes to Applications), open it once, then run this again" ;;
+    windows) info desktop "Hermes Desktop: this doctor does not read its version on Windows; check it in Settings -> About" ;;
     *) info desktop "Hermes Desktop: no Hermes AppImage found in the usual folders; check its version in Settings -> About" ;;
   esac
 else

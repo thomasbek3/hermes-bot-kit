@@ -346,6 +346,8 @@ def main():
     parser.add_argument('--check-surfaces', type=Path, metavar='FILE', help='exit 1 when FILE is not what --write-surfaces would write')
     parser.add_argument('--doctor', action='store_true', help='machine-readable lines for the doctor and the installer')
     args = parser.parse_args()
+    # Windows prints CRLF; the doctor and the installer read these lines in bash, which keeps the \r.
+    sys.stdout.reconfigure(newline='\n')
     kit = Path(__file__).resolve().parent.parent
 
     if args.hermes_source is None:
@@ -360,7 +362,7 @@ def main():
         body = json.dumps({'format': 1, 'surfaces': {a: {n: sorted(p) for n, p in sorted(surfaces[a].items())} for a in AREAS}},
                           indent=1, sort_keys=False) + '\n'
         if args.write_surfaces:
-            args.write_surfaces.write_text(body, encoding='utf-8')
+            args.write_surfaces.write_bytes(body.encode('utf-8'))  # LF on Windows too: the file is in MANIFEST.sha256
             print(f'wrote {args.write_surfaces}')
             return 0
         have = args.check_surfaces.read_text(encoding='utf-8') if args.check_surfaces.is_file() else ''
