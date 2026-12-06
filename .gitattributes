@@ -1,0 +1,3 @@
+# Keep every file byte-for-byte as committed: MANIFEST.sha256 pins these bytes,
+# and a Windows clone with core.autocrlf=true would otherwise get CRLF copies.
+* -text

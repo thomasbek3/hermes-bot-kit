@@ -27,7 +27,7 @@
 #   KIT_CARDS_PROFILES     comma-separated profiles for the skill (default: all)
 #   KIT_HERMES_SOURCE      Hermes Agent source the end-of-install check reads
 #                          (default <home>/hermes-agent; read as text only)
-#   KIT_PYTHON             python3 for that check ("none" skips it)
+#   KIT_PYTHON             python3 for that check and the compile check ("none" skips both)
 #
 # Daily auto-update (macOS and Linux):  bash install.sh --auto-update on|off|status|run
 #   `on` remembers HERMES_HOME, KIT_SKIP_GROKBOT, KIT_SKIP_COMPUTER,
@@ -1507,7 +1507,11 @@ find_python() {
   local py stub
   [ "${PYTHON_CHECKED}" = 1 ] && return 0
   PYTHON_CHECKED=1
-  py=$(command -v python3 2>/dev/null) || return 0
+  case "${KIT_PYTHON:-}" in
+    none) return 0 ;;
+    '') py=$(command -v python3 2>/dev/null) || return 0 ;;
+    *) py="${KIT_PYTHON}" ;;
+  esac
   if command -v xcode-select >/dev/null 2>&1 && ! xcode-select -p >/dev/null 2>&1; then
     for stub in ${KIT_CLT_STUB_PATHS}; do
       [ "${py}" = "${stub}" ] && return 0
