@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Hermes v1.0.0 support.** Checked against Hermes v1.0.0 (`2e0157dd`): every surface the
+  desktop plugins use is present and no plugin changes were needed. remote-cua's version gate
+  (`compat.SUPPORTED_HERMES`, `plugin.yaml` `requires_hermes`) refused v1.0.0; it now
+  accepts `>=0.23.0,<1.1.0` (its contract tests pass on v1.0.0's real code). The doctor no
+  longer flags a Desktop built from source (Info.plist `0.0.0`) as older than 0.23.0: it is
+  an INFO and the Hermes source check decides. The Hermes compatibility workflow now checks
+  v1.0.0 as well as v0.23.3, v0.23.0 and main, and runs `scripts/check-hermes-compat.mjs`
+  (carried over from the v0.23 maintenance branch, now for the current plugins): the
+  Computer viewer's SDK imports are real exports of Hermes's `sdk/index.ts`, both
+  `plugin.js` files parse as ESM, and the focused-owner contract is there.
+  See docs/COMPATIBILITY.md.
+
 - **Grokbot Override: no Dismiss once a widget's send is on its way.** A widget click
   waiting for a busy bot offers **Dismiss**; as soon as the bot is free and the send
   starts going out, the line switches to `Sending…` without **Dismiss**, then

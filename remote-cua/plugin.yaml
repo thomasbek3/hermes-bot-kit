@@ -7,7 +7,7 @@ version: 1.0.0
 # and the CLI command.
 kind: standalone
 description: Hermes's own computer_use tool on a remote Mac over SSH (cua-driver's private daemon), with a take-over lease for the computer-viewer pane
-requires_hermes: ">=0.23.0,<0.24.0"
+requires_hermes: ">=0.23.0,<1.1.0"
 provides_hooks:
   - pre_tool_call
 author: Thomas Bekkers

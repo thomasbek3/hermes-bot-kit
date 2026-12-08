@@ -281,6 +281,14 @@ else
       info desktop "Hermes Desktop: ${a} (version unknown; check Settings -> About)"
       continue
     fi
+    # A Desktop built from a Hermes checkout carries apps/desktop/package.json's
+    # placeholder 0.0.0 (only release builds stamp a version, v1.0.0 included):
+    # not "older than", just unknown; the Hermes source check below covers it.
+    if [ "${v}" = "0.0.0" ]; then
+      [ "${DESKTOP_VERSION}" = "not found" ] && DESKTOP_VERSION="unknown"
+      info desktop "Hermes Desktop: ${a} is a source build (version 0.0.0); the Hermes source check below says whether it has what the kit uses"
+      continue
+    fi
     [ "${DESKTOP_VERSION}" = "not found" ] && DESKTOP_VERSION="${v}"
     if version_older "${v}" "${MIN_DESKTOP}"; then
       fix desktop "Hermes Desktop ${v} (${a}) is older than ${MIN_DESKTOP}, the oldest this kit supports" \

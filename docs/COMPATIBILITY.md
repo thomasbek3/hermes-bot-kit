@@ -1,9 +1,10 @@
 # Hermes compatibility
 
-**Supported: Hermes Desktop v0.23.0 and newer.** Checked 2026-11-21 against:
+**Supported: Hermes Desktop v0.23.0 and newer, including v1.0.0.** Checked 2026-12-08 against:
 
 | Hermes | Commit | Result |
 |---|---|---|
+| stable **v1.0.0** (2026-12-08) | `2e0157dd930767521e3f9ed1a7f61a7b59a0576d` | every surface present (`check-hermes-compat.py` and the real-source SDK check `check-hermes-compat.mjs`); approval kinds `command`, `access`, `network`; texting-style, email-drafts, remote-cua, slack-connect and slack-check tests pass on its real code; live on one Mac (gateway and Desktop) after install. remote-cua's supported range widened to `<1.1.0` |
 | stable **v0.23.5** (released 2026-11-28) | `a428f5344f777ccafe389c79d5b09384abef1437` | every surface present (source check, 2026-11-29); approval kinds `command`, `access`, `network`, all drawn by the override since this change. Agent-plugin tests and live Desktop **not run** on it |
 | stable **v0.23.3** (released 2026-11-20) | `caafe5389ae585ef77387a962aee05b1bcf17029` | every surface present; no breaking change in the contracts the kit uses (only optional fields and new methods added); agent-plugin tests pass on its real code |
 | stable **v0.23.2** (2026-11-16) | `ae2a81ccc00e9b7c06301523e5bb09608397149c` | every surface present (checked 2026-11-19) |
@@ -14,6 +15,25 @@
 
 v0.22.0 to v0.22.6 and v0.23.1 were not checked.
 [v0.23.3 release](https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.3).
+
+## What changed in v1.0.0 for the kit
+
+- **remote-cua's version gate** refused v1.0.0 (`>=0.23.0,<0.24.0`), so the plugin and its
+  installer stopped with "remote-cua needs Hermes". Every private name it imports
+  (`remote-cua/CONTRACT.md`) is unchanged in v1.0.0 and its contract tests pass on v1.0.0's
+  real code, so the range is now `>=0.23.0,<1.1.0`. The cua-driver pin is still 0.52.0.
+- **The doctor** read a Desktop built from a Hermes checkout as version `0.0.0`
+  (`apps/desktop/package.json`'s placeholder; only release builds stamp a version) and
+  flagged it as older than 0.23.0. It now reports a source build as INFO and leaves the
+  verdict to the Hermes source check.
+- **No plugin changes needed.** v1.0.0 adds SDK exports, host members (`prepareUserOpen`,
+  `toggleOverviewPane`, `state.activeOverviewKey`, `state.overviewOpen`) and optional
+  workspace options (`surface`, `tabLead`); nothing the kit uses was removed or renamed.
+  `host.newChat` now returns a Promise (the override does not use its result).
+  `mcp.catalog` is deprecated and always answers `{servers: []}`, so the override's
+  per-bot MCP list simply shows no catalog rows (installed servers are unaffected).
+- `session_reset.mode` warnings in `gateway.error.log` after the update come from Hermes
+  itself (idle/daily resets moved to a plugin), not from the kit.
 
 ## What changed in v0.23.4 / v0.23.5 for the kit
 

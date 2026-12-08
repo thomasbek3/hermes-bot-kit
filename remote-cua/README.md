@@ -13,7 +13,7 @@ runs: on another Mac, reached with plain OpenSSH. It adds a take-over lease so t
 - **Linux VM:** you don't need this plugin. Use Hermes's native path; see
   [docs/LINUX-VM.md](../docs/LINUX-VM.md).
 
-Requires Hermes `>=0.23.0,<0.24.0` (the plugin reuses Hermes internals and checks the version before
+Requires Hermes `>=0.23.0,<1.1.0` (the plugin reuses Hermes internals and checks the version before
 it touches them; see [CONTRACT.md](CONTRACT.md)).
 
 ## How it works
@@ -22,7 +22,7 @@ Per Hermes run, on the remote Mac, the gateway:
 
 1. Finds the driver in one SSH session: `remote_cua.driver` if set, else
    `~/.hermes/tools/cua-driver-<pin>-darwin-*/cua-driver` matching **the gateway's** pinned version
-   (`pm/lock.json`: 0.21.0 on Hermes 0.23.0 to 0.23.2, 0.52.0 on 0.23.3), else `cua-driver` on
+   (`pm/lock.json`: 0.21.0 on Hermes 0.23.0 to 0.23.2, 0.52.0 on 0.23.3 and 1.0.0), else `cua-driver` on
    the remote PATH. It reads the driver's `manifest` (version + Hermes's 0.20 contract) and `codesign -dv` of the `CuaDriver.app` that
    carries it (`com.trycua.driver`, one of Hermes's two accepted signing teams). A different version
    is refused with a plain message.
