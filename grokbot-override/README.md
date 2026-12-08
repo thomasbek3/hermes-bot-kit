@@ -46,6 +46,9 @@ Hermes (session search, a notification, a cron run, ⌘N, an artifact link) is n
 in the override with that bot selected, and any other session or new chat stays in Hermes's own view until you
 go back to the override's tab or roster.
 
+On Hermes v1.0.0 and newer, turn off **Settings → Appearance → Redesigned interface** for the look shown
+above: the redesign adds a navy frame and a global menu around the override.
+
 ## Use
 
 - Command palette → **Grokbot Override: toggle**. On: the override's **Bots** tab replaces the stock

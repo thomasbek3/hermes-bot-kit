@@ -13,6 +13,9 @@
   Computer viewer's SDK imports are real exports of Hermes's `sdk/index.ts`, both
   `plugin.js` files parse as ESM, and the focused-owner contract is there.
   See docs/COMPATIBILITY.md.
+- **Docs: Hermes v1.0.0's redesigned interface.** v1.0.0 turns on a new navy shell with a
+  global menu that frames the override. Settings → Appearance → **Redesigned interface** off
+  restores the classic look the override was built for (docs/COMPATIBILITY.md, the override's README).
 
 - **Grokbot Override: no Dismiss once a widget's send is on its way.** A widget click
   waiting for a busy bot offers **Dismiss**; as soon as the bot is free and the send

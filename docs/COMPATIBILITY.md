@@ -32,6 +32,12 @@ v0.22.0 to v0.22.6 and v0.23.1 were not checked.
   `host.newChat` now returns a Promise (the override does not use its result).
   `mcp.catalog` is deprecated and always answers `{servers: []}`, so the override's
   per-bot MCP list simply shows no catalog rows (installed servers are unaffected).
+- **The redesigned interface.** v1.0.0 ships a redesigned shell (a navy frame, a global menu with
+  Chats, Agents, Connections, Hermes Market, Library and Routines, and its own Portal skin). It is
+  on by default and draws around the override, so the Bots screen sits inside the new frame. For
+  the Grokbot look, turn off **Settings → Appearance → Redesigned interface** (classic shell,
+  your own skin). It is a machine-wide Hermes preference (`hermes.desktop.agentShell.v1` in
+  `~/.hermes/ui-preferences.json`), so set it once on each Mac; the kit does not change it.
 - `session_reset.mode` warnings in `gateway.error.log` after the update come from Hermes
   itself (idle/daily resets moved to a plugin), not from the kit.
 
