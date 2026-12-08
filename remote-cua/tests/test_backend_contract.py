@@ -39,10 +39,10 @@ def test_running_hermes_is_supported_and_pin_is_read():
 
 
 def test_guard_refuses_unsupported_version():
-    with pytest.raises(compat.CompatError, match=r"remote-cua needs Hermes >=0.23.0,<0.24.0 \(running 0.22.9\)"):
+    with pytest.raises(compat.CompatError, match=r"remote-cua needs Hermes >=0.23.0,<1.1.0 \(running 0.22.9\)"):
         compat.private(version="0.22.9")
     with pytest.raises(compat.CompatError, match="remote-cua needs Hermes"):
-        compat.private(version="0.24.0")
+        compat.private(version="1.1.0")
 
 
 def test_guard_names_a_missing_internal(monkeypatch):

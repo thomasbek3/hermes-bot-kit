@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: [v0.23.3, v0.23.0, main]
+        ref: [v1.0.0, v0.23.3, v0.23.0, main]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -42,8 +42,15 @@ jobs:
         with:
           python-version: '3.12'
       - run: python3 kit/scripts/check-hermes-compat.py upstream
+      # The SDK names the Computer viewer imports are real exports (esbuild reads
+      # upstream's sdk/index.ts as text; the kit's own pinned esbuild).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - run: npm ci --prefix kit/grokbot-override --no-audit --no-fund --ignore-scripts
+      - run: node kit/scripts/check-hermes-compat.mjs upstream
       # The list the doctor and the installer check a person's own Hermes
       # against (scripts/hermes-surfaces.json) must match the kit's sources.
-      # Written with v0.23.3's gateway namespaces.
-      - if: matrix.ref == 'v0.23.3'
+      # Written with v1.0.0's gateway namespaces.
+      - if: matrix.ref == 'v1.0.0'
         run: python3 kit/scripts/check-hermes-compat.py --check-surfaces kit/scripts/hermes-surfaces.json upstream

@@ -17,9 +17,9 @@ from typing import Optional
 
 # The Hermes releases this plugin was built and tested against. Widen only after
 # tests/test_contract.py passes against the new release.
-SUPPORTED_HERMES = ">=0.23.0,<0.24.0"
+SUPPORTED_HERMES = ">=0.23.0,<1.1.0"
 _SUPPORTED_MIN = (0, 23, 0)
-_SUPPORTED_BELOW = (0, 24, 0)
+_SUPPORTED_BELOW = (1, 1, 0)
 
 # (module, attribute, local name). Private = underscore names and modules Hermes documents as internal.
 PRIVATE_IMPORTS: tuple[tuple[str, str, str], ...] = (

@@ -288,9 +288,9 @@ def _install(tmp_path, version):
 
 
 def test_r1_006_unsupported_hermes_refused_before_copying(tmp_path):
-    out, home = _install(tmp_path, "0.24.0")
+    out, home = _install(tmp_path, "1.1.0")
     assert out.returncode != 0
-    assert "remote-cua needs Hermes >=0.23.0,<0.24.0 (running 0.24.0)" in out.stderr + out.stdout
+    assert "remote-cua needs Hermes >=0.23.0,<1.1.0 (running 1.1.0)" in out.stderr + out.stdout
     assert not (home / "profiles" / "helper" / "plugins").exists()
 
 

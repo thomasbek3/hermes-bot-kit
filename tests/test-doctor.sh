@@ -265,6 +265,20 @@ doctor "${U}" DOCTOR_GUI_HERMES_HOME="${U}/elsewhere"
 has "FIX   Hermes Desktop opened from the Dock or Finder uses ${U}/elsewhere" "gui home"
 ok "old app and Dock-home mismatch: FIX"
 
+# 7b. A Desktop built from a Hermes checkout (v1.0.0 included) says 0.0.0: not
+# "older than", an INFO, and the summary says unknown; v1.0.0 itself is supported.
+U=$(new_user)
+install_into "${U}/.hermes"
+fake_app "${U}/Src" 0.0.0
+doctor "${U}" DOCTOR_APP_PATH="${U}/Src/Hermes.app"
+has "INFO  Hermes Desktop: ${U}/Src/Hermes.app is a source build (version 0.0.0)" "source build"
+hasnt "FIX   Hermes Desktop 0.0.0" "source build"
+has "hermes desktop: unknown" "source build summary"
+fake_app "${U}/One" 1.0.0
+doctor "${U}" DOCTOR_APP_PATH="${U}/One/Hermes.app"
+has "OK    Hermes Desktop 1.0.0" "v1.0.0"
+ok "source-build and v1.0.0 Desktop: not flagged"
+
 # 8. The summary holds only closed-set values: no path, no name, no token, no
 # text from any file, even with token-shaped folder names, a token-shaped
 # release in the install record and a Windows path with a username in it.
