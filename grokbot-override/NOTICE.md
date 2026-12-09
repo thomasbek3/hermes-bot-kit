@@ -20,7 +20,11 @@ Modified 2026-11-08 by Thomas Bekkers. What was taken and how it was changed:
 
 Layout numbers (bubble radius and padding, roster row sizes, composer pill, header pill, time separator) and the
 card and room layouts in `src/ui/Prompts.tsx` and `src/ui/Rooms.tsx` were read from Rakazo's `apps/web` and
-re-implemented, not copied. No Rakazo logos, icons, mascots, brand
+re-implemented, not copied. The 2026-12-08 spacing pass compared the chat markdown spacing (list item
+gap, the space around a heading, inline code and code-block edges, bubble padding) with Rakazo's
+`packages/chat-ui/src/markdown.web.css` at commit `8dcadaa` and re-implemented the values in
+`src/ui/styles-adapt.ts`; no Rakazo code was copied. Rakazo's NOTICE file at that commit covers its Grok Bot
+importer only, which the override does not use. No Rakazo logos, icons, mascots, brand
 images or names are used. Apache-2.0 grants no trademark rights (§6).
 
 Every file that contains Rakazo material carries a header naming Rakazo, the licence and the modification.

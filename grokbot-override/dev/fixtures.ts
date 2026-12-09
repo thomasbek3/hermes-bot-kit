@@ -78,6 +78,39 @@ export const MD_ITEMS = [
   { kind: 'assistant', id: 'm-a4', text: 'Done: a “Morning reading digest” now runs at 8:00 AM. You can pause it from the profile panel.', at: morning + 3 * 60_000 + 15_000 }
 ]
 
+/** The spacing pass (texting-style v2 replies): a structured answer with a
+ *  bold label, a 3-item list, inline code and a 2-line code block, after a
+ *  turn that used tools (its "Worked for" row) and a delegated helper.
+ *  Demo text. */
+export const SPACING_ITEMS = [
+  { kind: 'user', id: 's-u1', text: 'how did the deploy go?', at: morning },
+  {
+    kind: 'tools',
+    id: 's-g1',
+    at: morning + 4_000,
+    tools: [
+      { id: 's-t1', name: 'terminal', label: 'Ran npm run build', status: 'done', duration: 41 },
+      { id: 's-t2', name: 'terminal', label: 'Ran npm run migrate', status: 'done', duration: 12 },
+      { id: 's-t3', name: 'read_file', label: 'Read api/routes.ts', status: 'done' },
+      {
+        id: 's-t4',
+        name: 'delegate_task',
+        label: 'delegate task',
+        status: 'done',
+        args: JSON.stringify({ goal: 'Check the staging smoke tests' }),
+        result: JSON.stringify({ results: [{ task_index: 0, status: 'completed', summary: 'All 18 smoke tests passed on staging.', duration_seconds: 52 }] })
+      }
+    ]
+  },
+  {
+    kind: 'assistant',
+    id: 's-a1',
+    text: 'Deploy is green, one thing to check.\n\n**Status**\n\n- Build `web@4.2.1` passed in 41s\n- Migrations ran on `staging`\n- One warning in `api/routes.ts`\n\n**Next**\n\nRun these before you merge:\n\n```bash\nnpm run check\nnpm run e2e -- --grep deploy\n```',
+    at: morning + 134_000,
+    completedAt: morning + 134_000
+  }
+]
+
 /** The choice card (Cards 7): a yes/no question waiting at the end of the
  *  transcript, the same card settled, and a two-question card. Demo text. */
 export const CARD_ITEMS = [

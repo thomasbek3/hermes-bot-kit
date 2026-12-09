@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Grokbot Override: tidier bot replies.** A bold label line ("**Status**") now sits like a
+  small section head (more room above, its list close below), list items are 4px apart, inline
+  `code` is a chip with a hairline edge, code blocks have an edge, and a reply with a list, code,
+  a table or a quote gets a roomier bubble (a quick texting reply keeps the tight one). Colours,
+  themes, bubble width and your own bubbles are unchanged. Spacing measured against Rakazo's chat
+  markdown (values only, see `grokbot-override/NOTICE.md`). `src/ui/styles-adapt.ts`; test
+  `grokbot-override/test/spacing-pass.test.mjs`; preview pages `light-spacing.html` /
+  `dark-spacing.html` (`node dev/preview.mjs <dir>`).
+
 - **Grokbot Override: Rakazo-style turn work.** A turn that used tools shows one collapsed
   **Worked for 2m 14s · 6 steps** row instead of hiding its work; tapping it shows that turn's
   thinking, tool rows and background lines, and it stays open when the turn is re-read. No row

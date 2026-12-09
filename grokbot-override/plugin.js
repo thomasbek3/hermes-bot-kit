@@ -51985,6 +51985,9 @@ var ADAPT_SRC = (
 /* Bot bubbles: flat, no sheen, ring or shadow. User bubbles keep the
    reference's look in the bot's colour. */
 .bubble.is-agent { background: var(--color-bubble-agent-flat); box-shadow: none; border: 0; }
+/* A structured reply (a list, code, a table, a quote) gets a roomier bubble;
+   a quick texting reply keeps the tight one. */
+.bubble.is-agent:has(.md :is(ul, ol, table, blockquote, .gbo-code)) { padding: 10px 14px; }
 .bubble.is-user { color: var(--gbo-tint-fg, #FFFFFF); }
 .bubble.is-user a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .bubble.is-user code { background: #FFFFFF2E; border-radius: 4px; padding: 1px 4px; font-family: var(--font-mono-stack); font-size: 13px; }
@@ -52050,7 +52053,7 @@ var ADAPT_SRC = (
 .md .aui-md ul { list-style: disc; }
 .md .aui-md ol { list-style: decimal; }
 .md .aui-md li { margin: 0; padding-left: 0; }
-.md .aui-md li + li { margin-top: 2px; }
+.md .aui-md li + li { margin-top: 4px; }
 .md .aui-md li > p { margin: 0; }
 .md .aui-md li::marker { color: var(--color-text-tertiary); }
 .md .aui-md a { color: var(--color-text-primary); font-weight: inherit; text-decoration: underline; text-decoration-color: var(--color-border-primary); text-underline-offset: 2px; }
@@ -52079,8 +52082,20 @@ a.gbo-src-host.is-bare .gbo-src-label { font-size: var(--gbo-src-label-size, 15p
 .md .aui-md :is(strong, b) { font-weight: 600; color: inherit; }
 .md .aui-md :is(h1, h2, h3, h4, h5, h6) { font-size: 15px; line-height: 22px; font-weight: 600; letter-spacing: inherit; color: inherit; }
 .md .aui-md h1 { font-size: 17px; line-height: 24px; }
+/* A bold label line ("**Status**", texting-style v2) and a heading read as a
+   small section head: more room above, its list close below (Rakazo's
+   headings: ~0.9em above, ~0.35em below). */
+.md .aui-md > * + :is(p:has(> strong:first-child), h1, h2, h3, h4, h5, h6) { margin-top: 14px; }
+.md .aui-md :is(p:has(> strong:first-child), h1, h2, h3, h4, h5, h6) + :is(ul, ol) { margin-top: 5px; }
 .md .aui-md blockquote { padding-left: 10px; border-left: 2px solid var(--color-border-primary); color: var(--color-text-secondary); font-style: normal; }
-.md .aui-md :not(pre) > code { font-family: var(--font-mono-stack); font-size: 13px; font-weight: inherit; line-height: inherit; background: var(--color-bg-tertiary); padding: 1px 4px; border-radius: 4px; color: inherit; }
+/* Inline code is a chip: the code-block surface with a hairline edge, so it
+   reads on the grey bubble too (spacing pass, measured against Rakazo's chat
+   markdown: 1px edge, ~0.35em radius, ~0.08em 0.32em padding). */
+.md .aui-md :not(pre) > code {
+  font-family: var(--font-mono-stack); font-size: 13px; font-weight: inherit; line-height: inherit; color: inherit;
+  background: var(--color-code-block); padding: 1px 5px; border-radius: 5px; box-shadow: var(--color-border-tertiary) 0 0 0 1px inset;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
 .md .aui-md code::before, .md .aui-md code::after { content: none; }
 .md .aui-md pre {
   background: var(--color-bg-subtle); border-radius: var(--radius-sm); padding: 8px 12px; overflow-x: auto;
@@ -52236,10 +52251,10 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
    text; long lines wrap instead of running off the bubble; full height up
    to 60 lines, longer ones folded to 40 with a "Show more" text button. */
 .md > * + .gbo-code, .md > .gbo-code + * { margin-top: 10px; }
-.gbo-code { position: relative; min-width: 0; background: var(--color-code-block); border-radius: 10px; overflow: hidden; }
-.gbo-code-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 6px 0 12px; min-height: 28px; }
+.gbo-code { position: relative; min-width: 0; background: var(--color-code-block); border-radius: 12px; overflow: hidden; box-shadow: var(--color-border-tertiary) 0 0 0 1px inset; }
+.gbo-code-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 6px 0 14px; min-height: 28px; }
 .gbo-code-lang { color: var(--color-text-secondary); font-size: 12px; line-height: 22px; text-transform: lowercase; }
-.md .gbo-code pre { margin: 0; padding: 4px 12px 10px; background: var(--color-code-block); color: var(--color-text-primary); white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; overflow-x: hidden; }
+.md .gbo-code pre { margin: 0; padding: 4px 14px 12px; background: var(--color-code-block); color: var(--color-text-primary); white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; overflow-x: hidden; }
 .md .gbo-code pre code { background: none; padding: 0; border-radius: 0; font-size: inherit; white-space: inherit; }
 .md .gbo-code pre.is-folded { max-height: calc(var(--gbo-code-lines) * 20px + 16px); overflow-y: hidden; }
 .gbo-code-copy {
