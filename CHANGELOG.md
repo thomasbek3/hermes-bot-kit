@@ -17,7 +17,9 @@
   for a turn without tool steps; **show work rows** still shows everything. Delegated work is a
   **Helper** card per child task (goal, Working / Done / Failed with time, **Stop** through
   Hermes's `subagent.interrupt`, the answer behind a fold), from Hermes's `subagent.*` frames
-  live and the `delegate_task` result after a reload; a bot-to-bot message is a
+  live and the `delegate_task` result after a reload, joined by Hermes's `subagent_id` /
+  `delegation_id` so a second task with the same goal never takes over an earlier card or its
+  Stop; a bot-to-bot message is a
   **Message to <bot>** card. Files a turn wrote or patched show as file cards after its reply,
   without the ones a `MEDIA:` line already sends. `src/core/turnWork.js`, `src/ui/Work.tsx`;
   tests `grokbot-override/test/turn-work.test.mjs`.

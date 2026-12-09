@@ -166,7 +166,14 @@ elapsed or final time, and the child's answer behind an **Answer** fold. Live st
 `subagent.spawn_requested/start/progress/thinking/tool/complete` frames (`tui_gateway/tool_progress.py`
 `_progress_subagent`; contract `SubagentEventPayload`), kept by child id in the chat state so a history re-read
 keeps them; after a reload the card reads the tool's stored result (`agent/subagents/batch.py`:
-`results[].task_index/status/summary/duration_seconds`). **Stop** shows only while a live child with an id is
+`results[].task_index/status/summary/duration_seconds`). A live child belongs to a card by Hermes's identity
+fields, as stock's delegate card joins them (`delegate-model.ts` `mergeDelegateRows`): the frame's `subagent_id`
+against the result's `results[].subagent_id` / the dispatch handle's `subagent_ids`, and its `delegation_id`
+(`agent/subagents/progress.py` `_identity_kwargs`) against the result's `delegation_id` (or a unit's
+`units[].delegation_id`); a child stamped with a delegation id a card owns is never another card's. The goal
+text is only a fallback for old results without ids, and only when exactly one card for that goal has neither an
+id nor a settled result; otherwise no card gets live status or Stop, so starting a second task with the same goal
+never flips the earlier card back to Working (`test/turn-work-review1.test.mjs`). **Stop** shows only while a live child with an id is
 running and calls `subagent.interrupt {session_id, subagent_id}` (`tui_gateway/methods_subagents.py`), as stock's
 `subagent-controls.tsx` does. A bot-to-bot message (the messaging protocol's
 `hermes -p <agent> chat … -q "Message from 🤖 …"` terminal call) is a **Message to <bot>** card with that bot's

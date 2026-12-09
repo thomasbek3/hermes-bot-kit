@@ -44298,7 +44298,9 @@ function helperState(status) {
 function delegateResults(tool) {
   const result = resultObject(tool);
   const out = /* @__PURE__ */ new Map();
-  if (!result) return { byIndex: out, background: false, error: "" };
+  const subagentIds = /* @__PURE__ */ new Map();
+  const unitIds = /* @__PURE__ */ new Map();
+  if (!result) return { byIndex: out, background: false, error: "", delegationId: "", subagentIds, unitIds };
   const rows = Array.isArray(result.results) ? result.results : [];
   rows.forEach((row, i) => {
     if (!row || typeof row !== "object") return;
@@ -44308,10 +44310,23 @@ function delegateResults(tool) {
       summary: typeof row.summary === "string" ? row.summary.trim() : typeof row.error === "string" ? row.error.trim() : "",
       ...Number.isFinite(row.duration_seconds) ? { durationS: row.duration_seconds } : {}
     });
+    if (typeof row.subagent_id === "string" && row.subagent_id) subagentIds.set(index, row.subagent_id);
   });
-  const background = !rows.length && Boolean(result.delegation_id || result.background);
+  if (Array.isArray(result.subagent_ids)) {
+    result.subagent_ids.forEach((id, index) => {
+      if (typeof id === "string" && id && !subagentIds.has(index)) subagentIds.set(index, id);
+    });
+  }
+  if (Array.isArray(result.units)) {
+    for (const unit of result.units) {
+      if (!unit || typeof unit.delegation_id !== "string" || !unit.delegation_id || !Array.isArray(unit.task_indexes)) continue;
+      for (const index of unit.task_indexes) if (Number.isInteger(index)) unitIds.set(index, unit.delegation_id);
+    }
+  }
+  const delegationId = typeof result.delegation_id === "string" ? result.delegation_id : "";
+  const background = !rows.length && Boolean(result.delegation_id || result.background || result.status === "dispatched");
   const error = !rows.length && typeof result.error === "string" ? result.error.trim() : "";
-  return { byIndex: out, background, error };
+  return { byIndex: out, background, error, delegationId, subagentIds, unitIds };
 }
 function applySubagentEvent(subagents, type, payload, now) {
   const map = subagents && typeof subagents === "object" ? subagents : {};
@@ -44319,11 +44334,13 @@ function applySubagentEvent(subagents, type, payload, now) {
   const goal = oneLine(payload.goal);
   const taskIndex = Number.isInteger(payload.task_index) ? payload.task_index : 0;
   const id = String(payload.subagent_id || "") || `goal:${goal}:${taskIndex}`;
+  const delegationId = typeof payload.delegation_id === "string" ? payload.delegation_id : "";
   const prev = map[id];
   const status = typeof payload.status === "string" && payload.status ? payload.status : type === "subagent.complete" ? "completed" : prev?.status || (type === "subagent.spawn_requested" ? "queued" : "running");
   const record = {
     id,
     subagentId: String(payload.subagent_id || prev?.subagentId || ""),
+    delegationId: delegationId || prev?.delegationId || "",
     goal: goal || prev?.goal || "",
     taskIndex,
     taskCount: Number.isInteger(payload.task_count) ? payload.task_count : prev?.taskCount || 1,
@@ -44340,21 +44357,79 @@ function applySubagentEvent(subagents, type, payload, now) {
   if (ids.length > 64) delete next[ids[0]];
   return next;
 }
-function liveChild(subagents, goal, index, since) {
-  const fresh = (record) => record && record.goal === goal && !(since && record.updatedAt && record.updatedAt < since - 6e4);
-  const all = Object.values(subagents || {}).filter(fresh);
-  const exact = all.filter((record) => record.taskIndex === index);
-  const pool = exact.length ? exact : all;
-  return pool.reduce((best, record) => !best || (record.startedAt || 0) >= (best.startedAt || 0) ? record : best, null);
+var sameDelegation = (child, call) => Boolean(child && call) && (child === call || child.startsWith(`${call}-`));
+function delegateCards(tools) {
+  const cards = [];
+  for (const tool of tools) {
+    if (String(tool?.name || "") !== DELEGATE_TOOL) continue;
+    const results = delegateResults(tool);
+    for (const task of delegateTasks(tool)) {
+      cards.push({
+        key: `${tool.id}:${task.index}`,
+        tool,
+        task,
+        subagentId: results.subagentIds.get(task.index) || "",
+        delegationId: results.unitIds.get(task.index) || results.delegationId,
+        settled: Boolean(results.byIndex.get(task.index)?.state)
+      });
+    }
+  }
+  return cards;
 }
-function helperCards(tool, { subagents = {}, turnRunning = false } = {}) {
+var liveRun = (record) => ({ ...record, live: true });
+function identityRun(card, records) {
+  for (const record of records) {
+    if (card.subagentId) {
+      if (record.subagentId !== card.subagentId) continue;
+    } else if (!(sameDelegation(record.delegationId, card.delegationId) && record.taskIndex === card.task.index)) continue;
+    if (!card.delegationId || !record.delegationId || sameDelegation(record.delegationId, card.delegationId)) return liveRun(record);
+  }
+  return null;
+}
+function joinHelpers(tools, subagents) {
+  const records = Object.values(subagents || {}).filter((record) => record && typeof record === "object");
+  const cards = delegateCards(Array.isArray(tools) ? tools : []);
+  const joined = /* @__PURE__ */ new Map();
+  const taken = /* @__PURE__ */ new Set();
+  for (const card of cards) {
+    if (!card.subagentId && !card.delegationId) continue;
+    const run = identityRun(card, records);
+    if (run) {
+      joined.set(card.key, run);
+      taken.add(run.id);
+    }
+  }
+  const owned = cards.map((card) => card.delegationId).filter(Boolean);
+  const byGoal = /* @__PURE__ */ new Map();
+  for (const card of cards) {
+    if (card.subagentId || card.delegationId || card.settled) continue;
+    byGoal.set(card.task.goal, [...byGoal.get(card.task.goal) || [], card]);
+  }
+  for (const [goal, group] of byGoal) {
+    if (group.length !== 1 || !goal) continue;
+    const [card] = group;
+    const since = card.tool.startedAt;
+    const pool = records.filter(
+      (record) => record.goal === goal && !taken.has(record.id) && !owned.some((id) => sameDelegation(record.delegationId, id)) && !(since && record.updatedAt && record.updatedAt < since - 6e4)
+    );
+    const exact = pool.filter((record) => record.taskIndex === card.task.index);
+    const best = (exact.length ? exact : pool).reduce((top, record) => !top || (record.startedAt || 0) >= (top.startedAt || 0) ? record : top, null);
+    if (best) {
+      joined.set(card.key, liveRun(best));
+      taken.add(best.id);
+    }
+  }
+  return joined;
+}
+function helperCards(tool, { subagents = {}, turnRunning = false, joined } = {}) {
   const name = String(tool?.name || "");
   if (name === DELEGATE_TOOL) {
     const tasks = delegateTasks(tool);
     const { byIndex, background, error } = delegateResults(tool);
+    const runs = joined || joinHelpers([tool], subagents);
     return tasks.map((task) => {
       const stored = byIndex.get(task.index);
-      const live = liveChild(subagents, task.goal, task.index, tool.startedAt);
+      const live = runs.get(`${tool.id}:${task.index}`) || null;
       let state = helperState(live?.status) || stored?.state || "";
       if (!state) {
         if (tool.status === "running") state = "working";
@@ -44374,7 +44449,7 @@ function helperCards(tool, { subagents = {}, turnRunning = false } = {}) {
         ...durationS !== void 0 ? { durationS } : tool.status !== "running" && Number.isFinite(tool.duration) && tasks.length === 1 ? { durationS: tool.duration } : {},
         ...live?.model ? { model: live.model } : {},
         answer: live?.summary || stored?.summary || (state === "failed" ? error : "") || "",
-        ...state === "working" && live?.subagentId ? { stopId: live.subagentId } : {}
+        ...state === "working" && live?.live && live.subagentId ? { stopId: live.subagentId } : {}
       };
     });
   }
@@ -44454,6 +44529,10 @@ function withTurnWork(items, { showWork = false, open = /* @__PURE__ */ new Set(
     current.push(item);
   }
   if (current.length) segments.push(current);
+  const joined = joinHelpers(
+    list.flatMap((item) => item?.kind === "tools" && Array.isArray(item.tools) ? item.tools : []),
+    subagents
+  );
   const out = [];
   let changed = false;
   segments.forEach((segment, s) => {
@@ -44470,7 +44549,7 @@ function withTurnWork(items, { showWork = false, open = /* @__PURE__ */ new Set(
       const cards = [];
       const rest = [];
       for (const tool of item.tools) {
-        const made = helperCards(tool, { subagents, turnRunning: running });
+        const made = helperCards(tool, { subagents, turnRunning: running, joined });
         if (made.length) cards.push(...made);
         else rest.push(tool);
         for (const path of editedFiles(tool)) if (!files.includes(path)) files.push(path);

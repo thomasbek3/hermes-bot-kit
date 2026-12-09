@@ -20,7 +20,10 @@
 //     _progress_subagent, contract tui_gateway/contracts/events.py
 //     SubagentEventPayload; the reducer keeps them in `chat.subagents`) and,
 //     after a reload, from the tool's stored result (agent/subagents/batch.py:
-//     `{"results": [{task_index, status, summary, duration_seconds}]}`). Stop
+//     `{"results": [{task_index, status, summary, duration_seconds}]}`). A
+//     child joins its card by the ids Hermes stamps on both sides
+//     (`subagent_id`, `delegation_id`; joinHelpers), the goal text only as a
+//     fallback for results without ids when one card alone could own it. Stop
 //     uses Hermes's `subagent.interrupt` (tui_gateway/methods_subagents.py),
 //     offered only while a live child with an id is running, as stock's status
 //     stack does (app/chat/composer/status-stack/subagent-controls.tsx).
@@ -102,11 +105,19 @@ export function helperState(status) {
 }
 
 /** Per task index, what the stored result says: `{ state, summary, durationS }`;
- *  `background` when the call only started a background delegation. */
+ *  `background` when the call only started a background delegation. Also the
+ *  identity Hermes gives the call's children: `delegationId` (the settled
+ *  result and the dispatch handle both carry it, agent/subagents/batch.py
+ *  `combined["delegation_id"]` / `_dispatched_payload`), per index the unit's
+ *  own id when one call was split into units (`units[].delegation_id`,
+ *  `task_indexes`) and the child's `subagent_id` (`results[].subagent_id`,
+ *  batch.py `entry["subagent_id"]`; the handle's `subagent_ids`). */
 export function delegateResults(tool) {
   const result = resultObject(tool)
   const out = new Map()
-  if (!result) return { byIndex: out, background: false, error: '' }
+  const subagentIds = new Map()
+  const unitIds = new Map()
+  if (!result) return { byIndex: out, background: false, error: '', delegationId: '', subagentIds, unitIds }
   const rows = Array.isArray(result.results) ? result.results : []
   rows.forEach((row, i) => {
     if (!row || typeof row !== 'object') return
@@ -116,24 +127,42 @@ export function delegateResults(tool) {
       summary: typeof row.summary === 'string' ? row.summary.trim() : typeof row.error === 'string' ? row.error.trim() : '',
       ...(Number.isFinite(row.duration_seconds) ? { durationS: row.duration_seconds } : {})
     })
+    if (typeof row.subagent_id === 'string' && row.subagent_id) subagentIds.set(index, row.subagent_id)
   })
-  const background = !rows.length && Boolean(result.delegation_id || result.background)
+  if (Array.isArray(result.subagent_ids)) {
+    result.subagent_ids.forEach((id, index) => {
+      if (typeof id === 'string' && id && !subagentIds.has(index)) subagentIds.set(index, id)
+    })
+  }
+  if (Array.isArray(result.units)) {
+    for (const unit of result.units) {
+      if (!unit || typeof unit.delegation_id !== 'string' || !unit.delegation_id || !Array.isArray(unit.task_indexes)) continue
+      for (const index of unit.task_indexes) if (Number.isInteger(index)) unitIds.set(index, unit.delegation_id)
+    }
+  }
+  const delegationId = typeof result.delegation_id === 'string' ? result.delegation_id : ''
+  const background = !rows.length && Boolean(result.delegation_id || result.background || result.status === 'dispatched')
   const error = !rows.length && typeof result.error === 'string' ? result.error.trim() : ''
-  return { byIndex: out, background, error }
+  return { byIndex: out, background, error, delegationId, subagentIds, unitIds }
 }
 
-/** The reducer's view of one `subagent.*` frame. */
+/** The reducer's view of one `subagent.*` frame. Each frame carries the
+ *  child's identity (agent/subagents/progress.py `_identity_kwargs`:
+ *  `subagent_id`, and `delegation_id` once the call has stamped it; wire
+ *  order tui_gateway/tool_progress.py `_SUBAGENT_FIELDS`). */
 export function applySubagentEvent(subagents, type, payload, now) {
   const map = subagents && typeof subagents === 'object' ? subagents : {}
   if (!payload || typeof payload !== 'object') return map
   const goal = oneLine(payload.goal)
   const taskIndex = Number.isInteger(payload.task_index) ? payload.task_index : 0
   const id = String(payload.subagent_id || '') || `goal:${goal}:${taskIndex}`
+  const delegationId = typeof payload.delegation_id === 'string' ? payload.delegation_id : ''
   const prev = map[id]
   const status = typeof payload.status === 'string' && payload.status ? payload.status : type === 'subagent.complete' ? 'completed' : prev?.status || (type === 'subagent.spawn_requested' ? 'queued' : 'running')
   const record = {
     id,
     subagentId: String(payload.subagent_id || prev?.subagentId || ''),
+    delegationId: delegationId || prev?.delegationId || '',
     goal: goal || prev?.goal || '',
     taskIndex,
     taskCount: Number.isInteger(payload.task_count) ? payload.task_count : prev?.taskCount || 1,
@@ -151,25 +180,108 @@ export function applySubagentEvent(subagents, type, payload, now) {
   return next
 }
 
-/** The live child for a task: same goal (and index when several share it),
- *  the newest one. */
-function liveChild(subagents, goal, index, since) {
-  const fresh = record => record && record.goal === goal && !(since && record.updatedAt && record.updatedAt < since - 60_000)
-  const all = Object.values(subagents || {}).filter(fresh)
-  const exact = all.filter(record => record.taskIndex === index)
-  const pool = exact.length ? exact : all
-  return pool.reduce((best, record) => (!best || (record.startedAt || 0) >= (best.startedAt || 0) ? record : best), null)
+// A child of a call carries the call's bare delegation id; one call split
+// into async units gives each unit that id plus a suffix (…-1, …-2), the rule
+// stock's delegate card joins by (apps/desktop/src/components/assistant-ui/
+// tool/delegate-model.ts `sameDelegation`).
+const sameDelegation = (child, call) => Boolean(child && call) && (child === call || child.startsWith(`${call}-`))
+
+/** Every delegate card the given calls draw, with the identity Hermes gave
+ *  it (empty when the call has no result yet, or an old one without ids). */
+function delegateCards(tools) {
+  const cards = []
+  for (const tool of tools) {
+    if (String(tool?.name || '') !== DELEGATE_TOOL) continue
+    const results = delegateResults(tool)
+    for (const task of delegateTasks(tool)) {
+      cards.push({
+        key: `${tool.id}:${task.index}`,
+        tool,
+        task,
+        subagentId: results.subagentIds.get(task.index) || '',
+        delegationId: results.unitIds.get(task.index) || results.delegationId,
+        settled: Boolean(results.byIndex.get(task.index)?.state)
+      })
+    }
+  }
+  return cards
 }
 
-/** The helper cards one tool call draws (none for an ordinary call). */
-export function helperCards(tool, { subagents = {}, turnRunning = false } = {}) {
+/** A record's current run, as a card reads it (`live`: Stop may target it). */
+const liveRun = record => ({ ...record, live: true })
+
+/** The run a card with an identity shows, or null. */
+function identityRun(card, records) {
+  for (const record of records) {
+    if (card.subagentId) {
+      if (record.subagentId !== card.subagentId) continue
+    } else if (!(sameDelegation(record.delegationId, card.delegationId) && record.taskIndex === card.task.index)) continue
+    if (!card.delegationId || !record.delegationId || sameDelegation(record.delegationId, card.delegationId)) return liveRun(record)
+  }
+  return null
+}
+
+/**
+ * Live child runs joined to delegate cards, keyed `${tool.id}:${index}`.
+ * Exact joins first, by the identity Hermes stamps on both sides
+ * (`subagent_id`, `delegation_id`); a child stamped with a delegation id that
+ * a card owns is never another card's. A goal-text match is only a fallback
+ * for results without ids, and only when exactly one card for that goal is
+ * unresolved (no identity and no settled result for its task); with two such
+ * cards neither gets live status or Stop.
+ */
+export function joinHelpers(tools, subagents) {
+  const records = Object.values(subagents || {}).filter(record => record && typeof record === 'object')
+  const cards = delegateCards(Array.isArray(tools) ? tools : [])
+  const joined = new Map()
+  const taken = new Set()
+  for (const card of cards) {
+    if (!card.subagentId && !card.delegationId) continue
+    const run = identityRun(card, records)
+    if (run) {
+      joined.set(card.key, run)
+      taken.add(run.id)
+    }
+  }
+  const owned = cards.map(card => card.delegationId).filter(Boolean)
+  const byGoal = new Map()
+  for (const card of cards) {
+    if (card.subagentId || card.delegationId || card.settled) continue
+    byGoal.set(card.task.goal, [...(byGoal.get(card.task.goal) || []), card])
+  }
+  for (const [goal, group] of byGoal) {
+    if (group.length !== 1 || !goal) continue
+    const [card] = group
+    const since = card.tool.startedAt
+    const pool = records.filter(
+      record =>
+        record.goal === goal &&
+        !taken.has(record.id) &&
+        !owned.some(id => sameDelegation(record.delegationId, id)) &&
+        !(since && record.updatedAt && record.updatedAt < since - 60_000)
+    )
+    const exact = pool.filter(record => record.taskIndex === card.task.index)
+    const best = (exact.length ? exact : pool).reduce((top, record) => (!top || (record.startedAt || 0) >= (top.startedAt || 0) ? record : top), null)
+    if (best) {
+      joined.set(card.key, liveRun(best))
+      taken.add(best.id)
+    }
+  }
+  return joined
+}
+
+/** The helper cards one tool call draws (none for an ordinary call).
+ *  `joined`: joinHelpers over the whole transcript (worked out for this call
+ *  alone when absent). */
+export function helperCards(tool, { subagents = {}, turnRunning = false, joined } = {}) {
   const name = String(tool?.name || '')
   if (name === DELEGATE_TOOL) {
     const tasks = delegateTasks(tool)
     const { byIndex, background, error } = delegateResults(tool)
+    const runs = joined || joinHelpers([tool], subagents)
     return tasks.map(task => {
       const stored = byIndex.get(task.index)
-      const live = liveChild(subagents, task.goal, task.index, tool.startedAt)
+      const live = runs.get(`${tool.id}:${task.index}`) || null
       let state = helperState(live?.status) || stored?.state || ''
       if (!state) {
         if (tool.status === 'running') state = 'working'
@@ -189,7 +301,7 @@ export function helperCards(tool, { subagents = {}, turnRunning = false } = {}) 
         ...(durationS !== undefined ? { durationS } : tool.status !== 'running' && Number.isFinite(tool.duration) && tasks.length === 1 ? { durationS: tool.duration } : {}),
         ...(live?.model ? { model: live.model } : {}),
         answer: live?.summary || stored?.summary || (state === 'failed' ? error : '') || '',
-        ...(state === 'working' && live?.subagentId ? { stopId: live.subagentId } : {})
+        ...(state === 'working' && live?.live && live.subagentId ? { stopId: live.subagentId } : {})
       }
     })
   }
@@ -296,6 +408,12 @@ export function withTurnWork(items, { showWork = false, open = new Set(), busy =
   }
   if (current.length) segments.push(current)
 
+  // Live children are joined to cards across the whole transcript at once, so
+  // two calls with the same goal never both claim one child.
+  const joined = joinHelpers(
+    list.flatMap(item => (item?.kind === 'tools' && Array.isArray(item.tools) ? item.tools : [])),
+    subagents
+  )
   const out = []
   let changed = false
   segments.forEach((segment, s) => {
@@ -312,7 +430,7 @@ export function withTurnWork(items, { showWork = false, open = new Set(), busy =
       const cards = []
       const rest = []
       for (const tool of item.tools) {
-        const made = helperCards(tool, { subagents, turnRunning: running })
+        const made = helperCards(tool, { subagents, turnRunning: running, joined })
         if (made.length) cards.push(...made)
         else rest.push(tool)
         for (const path of editedFiles(tool)) if (!files.includes(path)) files.push(path)
