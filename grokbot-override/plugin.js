@@ -64638,10 +64638,18 @@ function normalizeTriggerName(name) {
   return String(name || "").trim().toLowerCase().replace(/ /g, "-");
 }
 var list = (text3) => String(text3 || "").split(",").map((item) => item.trim()).filter(Boolean);
-function triggerFormProblem(form) {
+function triggerExistsMessage(name) {
+  return `A trigger named “${normalizeTriggerName(name)}” already exists. Pick another name.`;
+}
+function triggerNameTaken(routes, name) {
+  const wanted = normalizeTriggerName(name);
+  return Boolean(wanted) && (routes || []).some((route) => normalizeTriggerName(route?.name) === wanted);
+}
+function triggerFormProblem(form, routes = []) {
   const name = normalizeTriggerName(form?.name);
   if (!name) return "Name required";
   if (!NAME_RE2.test(name)) return "Invalid name. Use lowercase alphanumeric with hyphens/underscores.";
+  if (triggerNameTaken(routes, name)) return triggerExistsMessage(name);
   if (form?.deliverOnly && (form?.deliver || "log") === "log") return "Direct delivery requires a real target (telegram, discord, …), not ‘log’.";
   if (!DELIVER_OPTIONS.includes(form?.deliver || "log")) return "Pick where it delivers";
   if (!SIGNATURE_OPTIONS.includes(form?.signature || "generic")) return "Pick a signature";
@@ -64952,7 +64960,15 @@ function noteSection(section, bot, note) {
 }
 var loadTriggers = (bot) => loadSection("triggers", bot, async (scope) => triggersFrom(await rest(listTriggersRequest(scope))));
 async function createTrigger(bot, form) {
-  const answer = await rest(createTriggerRequest(scopeFor(bot), form));
+  const scope = scopeFor(bot);
+  const listed = triggersFrom(await rest(listTriggersRequest(scope)));
+  if (triggerNameTaken(listed.routes, form?.name)) {
+    void loadTriggers(bot);
+    const taken = new Error(triggerExistsMessage(form?.name));
+    taken.code = "GBO_TRIGGER_EXISTS";
+    throw taken;
+  }
+  const answer = await rest(createTriggerRequest(scope, form));
   void loadTriggers(bot);
   return { secret: String(answer?.secret || ""), url: String(answer?.url || ""), name: String(answer?.name || "") };
 }
@@ -65060,14 +65076,14 @@ function CopyButton({ text: text3, label }) {
     }
   );
 }
-function CreateForm({ bot, onCreated, onCancel }) {
+function CreateForm({ bot, routes, onCreated, onCancel }) {
   const owner = useOwner(bot);
   const [form, setForm] = React23.useState(emptyTriggerForm);
   const [busy, setBusy] = React23.useState(false);
   const [error, setError] = React23.useState("");
   const set = (patch) => setForm((f2) => ({ ...f2, ...patch }));
   const submit = async () => {
-    const problem = triggerFormProblem(form);
+    const problem = triggerFormProblem(form, routes);
     if (problem) return setError(problem);
     setBusy(true);
     setError("");
@@ -65075,7 +65091,7 @@ function CreateForm({ bot, onCreated, onCancel }) {
       const made = await createTrigger(bot, form);
       if (owner.isCurrent()) onCreated({ ...made, owner: owner.key });
     } catch (err2) {
-      if (owner.isCurrent()) setError(`Failed to create: ${restDetail(err2)}`);
+      if (owner.isCurrent()) setError(err2?.code === "GBO_TRIGGER_EXISTS" ? String(err2.message) : `Failed to create: ${restDetail(err2)}`);
     } finally {
       if (owner.isCurrent()) setBusy(false);
     }
@@ -65184,6 +65200,7 @@ function TriggersBody({ bot }) {
           CreateForm,
           {
             bot,
+            routes,
             onCancel: () => setCreating(false),
             onCreated: (result) => {
               setCreating(false);

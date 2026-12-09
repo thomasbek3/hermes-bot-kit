@@ -5,7 +5,7 @@
 // shows under the bot it was asked for.
 
 import { restDetail, restErrorKind } from '../core/insight.js'
-import { listTriggersRequest, createTriggerRequest, deleteTriggerRequest, toggleTriggerRequest, triggersFrom, turnOnWebhooksRequest } from '../core/triggers.js'
+import { listTriggersRequest, createTriggerRequest, deleteTriggerRequest, toggleTriggerRequest, triggerExistsMessage, triggerNameTaken, triggersFrom, turnOnWebhooksRequest } from '../core/triggers.js'
 import { rowKey } from '../core/roster.js'
 import { APPLIES_NOTE, applyChange, LIST_CHANGED, permissionsFrom, previewArgv, previewLine, readConfigRequest, sameList, writeAllowRequest, writeDenyRequest } from '../core/permissions.js'
 import { cleanSeenStore, deleteNodeRequest, editNodeRequest, learningGraphRequest, memoryFrom, memoryStatusRequest, nodeDetailRequest } from '../core/memory.js'
@@ -74,9 +74,20 @@ export function resetInsight() {
 export const loadTriggers = (bot: any) => loadSection('triggers', bot, async scope => triggersFrom(await rest(listTriggersRequest(scope))))
 
 /** Create a route; resolves `{ secret, url, name }` — the secret is shown
- *  once by the caller and never kept or logged here. */
+ *  once by the caller and never kept or logged here. Hermes's POST is an
+ *  upsert (hermes_cli/web_routers/ops.py:209-262), so the list is read again
+ *  right before it and a name already taken is refused (GBO_TRIGGER_EXISTS)
+ *  without a POST: an existing route and its secret are never replaced. */
 export async function createTrigger(bot: any, form: any): Promise<{ secret: string; url: string; name: string }> {
-  const answer: any = await rest(createTriggerRequest(scopeFor(bot), form))
+  const scope = scopeFor(bot)
+  const listed = triggersFrom(await rest(listTriggersRequest(scope)))
+  if (triggerNameTaken(listed.routes, form?.name)) {
+    void loadTriggers(bot)
+    const taken = new Error(triggerExistsMessage(form?.name))
+    ;(taken as any).code = 'GBO_TRIGGER_EXISTS'
+    throw taken
+  }
+  const answer: any = await rest(createTriggerRequest(scope, form))
   void loadTriggers(bot)
   return { secret: String(answer?.secret || ''), url: String(answer?.url || ''), name: String(answer?.name || '') }
 }

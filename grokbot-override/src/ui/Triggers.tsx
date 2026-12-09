@@ -37,14 +37,14 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 
 type Made = { secret: string; url: string; name: string; owner: string }
 
-function CreateForm({ bot, onCreated, onCancel }: { bot: any; onCreated: (made: Made) => void; onCancel: () => void }) {
+function CreateForm({ bot, routes, onCreated, onCancel }: { bot: any; routes: any[]; onCreated: (made: Made) => void; onCancel: () => void }) {
   const owner = useOwner(bot)
   const [form, setForm] = React.useState(emptyTriggerForm)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
   const set = (patch: any) => setForm((f: any) => ({ ...f, ...patch }))
   const submit = async () => {
-    const problem = triggerFormProblem(form)
+    const problem = triggerFormProblem(form, routes)
     if (problem) return setError(problem)
     setBusy(true)
     setError('')
@@ -53,7 +53,7 @@ function CreateForm({ bot, onCreated, onCancel }: { bot: any; onCreated: (made: 
       // The secret belongs to the bot it was made for: never shown under another.
       if (owner.isCurrent()) onCreated({ ...made, owner: owner.key })
     } catch (err: any) {
-      if (owner.isCurrent()) setError(`Failed to create: ${restDetail(err)}`)
+      if (owner.isCurrent()) setError(err?.code === 'GBO_TRIGGER_EXISTS' ? String(err.message) : `Failed to create: ${restDetail(err)}`)
     } finally {
       if (owner.isCurrent()) setBusy(false)
     }
@@ -193,6 +193,7 @@ function TriggersBody({ bot }: { bot: any }) {
       {creating && data?.platformOn ? (
         <CreateForm
           bot={bot}
+          routes={routes}
           onCancel={() => setCreating(false)}
           onCreated={result => {
             setCreating(false)

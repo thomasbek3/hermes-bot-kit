@@ -67,11 +67,27 @@ const list = text =>
     .map(item => item.trim())
     .filter(Boolean)
 
-/** What stops a create before it is sent (the server's own rules), or ''. */
-export function triggerFormProblem(form) {
+/** Hermes's POST /api/webhooks is an upsert (ops.py:209-262: the route is
+ *  written under its normalised name whether or not one exists), so a name
+ *  already taken would silently replace that route and its secret. The
+ *  override refuses it; there is no replace flow. */
+export function triggerExistsMessage(name) {
+  return `A trigger named “${normalizeTriggerName(name)}” already exists. Pick another name.`
+}
+
+/** True when `name` normalises to a route already in `routes`. */
+export function triggerNameTaken(routes, name) {
+  const wanted = normalizeTriggerName(name)
+  return Boolean(wanted) && (routes || []).some(route => normalizeTriggerName(route?.name) === wanted)
+}
+
+/** What stops a create before it is sent (the server's own rules, and a
+ *  name already on the list `routes`), or ''. */
+export function triggerFormProblem(form, routes = []) {
   const name = normalizeTriggerName(form?.name)
   if (!name) return 'Name required'
   if (!NAME_RE.test(name)) return 'Invalid name. Use lowercase alphanumeric with hyphens/underscores.'
+  if (triggerNameTaken(routes, name)) return triggerExistsMessage(name)
   if (form?.deliverOnly && (form?.deliver || 'log') === 'log') return 'Direct delivery requires a real target (telegram, discord, …), not ‘log’.'
   if (!DELIVER_OPTIONS.includes(form?.deliver || 'log')) return 'Pick where it delivers'
   if (!SIGNATURE_OPTIONS.includes(form?.signature || 'generic')) return 'Pick a signature'
