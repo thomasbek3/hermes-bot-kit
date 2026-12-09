@@ -45,6 +45,9 @@ KIT_REPO="thomasbek3/hermes-bot-kit"
 # copy (update.sh) with an install.sh that carries this exact line.
 KIT_AUTO_UPDATE_API=1
 KIT_RELEASES_API="${KIT_RELEASES_API:-https://api.github.com/repos/${KIT_REPO}/releases/latest}"
+# Fallback when the API refuses (its 60 calls an hour are shared by every machine on one
+# public IP): the web page redirects to the newest release's tag and has no such limit.
+KIT_RELEASES_WEB="${KIT_RELEASES_WEB:-https://github.com/${KIT_REPO}/releases/latest}"
 KIT_REF_FROM_USER="${KIT_REF:-}"
 KIT_REF="${KIT_REF:-${KIT_FALLBACK_REF}}"
 PLUGIN_ROOT="${HERMES_HOME:-$HOME/.hermes}/desktop-plugins"
@@ -188,13 +191,23 @@ tag_older_than() {
     exit 1 }'
 }
 
-# The newest release's tag from the GitHub API, or nothing (no network, rate
-# limit, an unexpected answer). Only a well-formed release tag is accepted.
+# The newest release's tag from the GitHub API, else from the releases page's
+# redirect (the API's anonymous limit is shared by every machine on one public
+# IP), or nothing (no network, an unexpected answer). Only a well-formed release
+# tag is accepted.
 latest_release_tag() {
-  local body tag
+  local body tag="" where
   command -v curl >/dev/null 2>&1 || return 1
-  body=$(curl -fsSL --connect-timeout 5 --max-time 15 -H 'Accept: application/vnd.github+json' "${KIT_RELEASES_API}" 2>/dev/null) || return 1
-  tag=$(printf '%s' "${body}" | tr -d '\r\n' | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+  if body=$(curl -fsSL --connect-timeout 5 --max-time 15 -H 'Accept: application/vnd.github+json' "${KIT_RELEASES_API}" 2>/dev/null); then
+    tag=$(printf '%s' "${body}" | tr -d '\r\n' | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+  fi
+  if ! is_release_tag "${tag}"; then
+    where=$(curl -fsS --connect-timeout 5 --max-time 15 -o /dev/null -w '%{redirect_url}' "${KIT_RELEASES_WEB}" 2>/dev/null) || return 1
+    case "${where}" in
+      "https://github.com/${KIT_REPO}/releases/tag/"*) tag=${where##*/} ;;
+      *) return 1 ;;
+    esac
+  fi
   is_release_tag "${tag}" || return 1
   printf '%s\n' "${tag}"
 }
@@ -707,7 +720,7 @@ au_run() {
   # shellcheck disable=SC2064 # expand now: these paths are fixed for the run
   trap "rm -rf '${tmp}'; au_unlock" EXIT
   if ! tag=$(latest_release_tag); then
-    au_log "skipped: GitHub API not reachable or rate-limited; will try again next run"
+    au_log "skipped: GitHub not reachable (API and releases page); will try again next run"
     return 0
   fi
   installed=$(au_installed)
@@ -1088,7 +1101,7 @@ au_status() {
   if newest=$(latest_release_tag); then
     echo "Newest release   : ${newest}"
   else
-    echo "Newest release   : unknown (GitHub API not reachable or rate-limited)"
+    echo "Newest release   : unknown (GitHub not reachable)"
   fi
   last=$(au_last_line)
   echo "Last run         : ${last:-never}"
@@ -1395,7 +1408,7 @@ if [ -z "${SOURCE_DIR}" ]; then
       echo "Release          -> ${KIT_REF} (the newest GitHub release, ${resolved}, is older than this script's own)"
     else
       KIT_REF="${KIT_FALLBACK_REF}"
-      echo "Release          -> ${KIT_REF} (GitHub API not reachable; using the tag this script was released with)"
+      echo "Release          -> ${KIT_REF} (GitHub not reachable; using the tag this script was released with)"
     fi
   else
     KIT_REF="${KIT_REF_FROM_USER}"

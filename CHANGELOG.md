@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Auto-update survives GitHub's API limit.** The nightly check asked only the GitHub API, whose
+  60 anonymous calls an hour are shared by every machine on one home IP, so a busy night meant a
+  skipped update (seen on two Macs on 2026-12-08 and 12-09). When the API refuses, the updater now
+  reads the newest tag from the releases page's redirect (no such limit), and only trusts a redirect
+  to this repo's own release tags.
 - **Grokbot Override: tidier bot replies.** A bold label line ("**Status**") now sits like a
   small section head (more room above, its list close below), list items are 4px apart, inline
   `code` is a chip with a hairline edge, code blocks have an edge, and a reply with a list, code,
