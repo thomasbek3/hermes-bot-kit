@@ -44556,7 +44556,10 @@ function helperCards(tool, { subagents = {}, turnRunning = false, joined } = {})
         ...live?.startedAt || tool.startedAt ? { startedAt: live?.startedAt || tool.startedAt } : {},
         ...durationS !== void 0 ? { durationS } : tool.status !== "running" && Number.isFinite(tool.duration) && tasks.length === 1 ? { durationS: tool.duration } : {},
         ...live?.model ? { model: live.model } : {},
-        answer: live?.summary || stored?.summary || (state === "failed" ? error : "") || "",
+        // The settled result's summary is the whole answer (agent/subagents/
+        // child_run.py: the result entry keeps `summary`, the completion
+        // frame sends `summary[:500]`); the live one is only a fallback.
+        answer: stored?.summary || live?.summary || (state === "failed" ? error : "") || "",
         ...state === "working" && live?.live && live.subagentId ? { stopId: live.subagentId } : {}
       };
     });

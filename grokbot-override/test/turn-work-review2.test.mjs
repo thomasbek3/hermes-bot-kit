@@ -160,3 +160,23 @@ test('a non-start frame for a delegation never seen does not become current', ()
   assert.equal(subagents['sa-1'].status, 'running')
   assert.deepEqual(subagents['sa-1'].past.map(run => run.delegationId), ['dlg-0'])
 })
+
+// ── 3. the full answer ────────────────────────────────────────────────────
+
+test('the card\'s answer is the settled result\'s full summary, not the live frame\'s 500-character cut', () => {
+  // agent/subagents/child_run.py: the result entry keeps the whole `summary`;
+  // the subagent.complete frame carries `summary[:500]`.
+  const full = `${'Flight options. '.repeat(60)}Cheapest: KLM 10:40.`
+  assert.ok(full.length > 500)
+  const call = delegateCall('d1', { tasks: [{ goal }] }, { status: 'running', startedAt: T0 + 1000 })
+  const chat = chatWith(turn('u1', [call]))
+  chat.frame('subagent.start', { ...ident, delegation_id: 'dlg-1' }, T0 + 2000)
+  chat.frame('subagent.complete', { ...ident, delegation_id: 'dlg-1', status: 'completed', summary: full.slice(0, 500), duration_seconds: 30 }, T0 + 32_000)
+  const live = helpers(chat.get().items, { subagents: chat.get().subagents })[0]
+  assert.equal(live.answer, full.slice(0, 500), 'before the result: the live summary is the fallback')
+  const settled = { ...call, status: 'done', result: JSON.stringify({ delegation_id: 'dlg-1', results: [{ task_index: 0, subagent_id: 'sa-1', status: 'completed', summary: full, duration_seconds: 30 }] }) }
+  const items = chat.get().items.map(item => (item.kind === 'tools' ? { ...item, tools: [settled] } : item))
+  const [card] = helpers(items, { subagents: chat.get().subagents })
+  assert.equal(card.answer, full, 'the whole answer, from the settled result')
+  assert.equal(card.state, 'done')
+})

@@ -167,7 +167,9 @@ follow-up instruction as its task. The control actions `list`, `steer` and `stop
 action, and a refused `continue` start nothing: they stay ordinary tool rows with their output, folded like any
 step and shown with **show work rows** (`test/turn-work-review1.test.mjs`). A card: **Helper** (or **Helper 1**, **Helper 2**), the goal on one
 line, a status dot with **Working** / **Done** / **Failed** / **Stopped** / **Running in background** and the
-elapsed or final time, and the child's answer behind an **Answer** fold. Live status comes from Hermes's
+elapsed or final time, and the child's answer behind an **Answer** fold (the settled result's full `summary`;
+the live `subagent.complete` frame's copy is cut at 500 characters, `agent/subagents/child_run.py`, so it is only
+the fallback until the result arrives). Live status comes from Hermes's
 `subagent.spawn_requested/start/progress/thinking/tool/complete` frames (`tui_gateway/tool_progress.py`
 `_progress_subagent`; contract `SubagentEventPayload`), kept by child id in the chat state so a history re-read
 keeps them; after a reload the card reads the tool's stored result (`agent/subagents/batch.py`:
