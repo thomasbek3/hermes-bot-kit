@@ -19,7 +19,7 @@ import {
   restoreHostSettings,
   SHELL_KEY
 } from '../src/core/hostSettings.js'
-import { bootPlugin } from './loader-boot.mjs'
+import { bootPlugin, READY } from './loader-boot.mjs'
 
 /** One machine store (main process) whose writes can be held. */
 function machine(values) {
@@ -169,7 +169,7 @@ test('a record from before round 2 (no id/confirmed) still restores', async () =
   assert.equal(bridge.state.values[SHELL_KEY], 'true')
 })
 
-test('loader: an off window re-checks on a storage event and undoes a write that landed after everyone turned off', async t => {
+test('loader: an off window re-checks on a storage event and undoes a write that landed after everyone turned off', { skip: !READY && 'dev dependencies not installed' }, async t => {
   const store = machine({ [SHELL_KEY]: 'false' })
   const boot = await bootPlugin(t, { storage: { enabled: false }, tweak: () => undefined })
   window.hermesDesktop.uiPreferences = store.uiPreferences
@@ -185,7 +185,7 @@ test('loader: an off window re-checks on a storage event and undoes a write that
   assert.deepEqual(boot.store.get(HOST_SETTINGS_KEY) || {}, {})
 })
 
-test('loader: a window that is on never restores from an event', async t => {
+test('loader: a window that is on never restores from an event', { skip: !READY && 'dev dependencies not installed' }, async t => {
   const store = machine({ [SHELL_KEY]: 'true' })
   const boot = await bootPlugin(t, { tweak: () => undefined })
   window.hermesDesktop.uiPreferences = store.uiPreferences

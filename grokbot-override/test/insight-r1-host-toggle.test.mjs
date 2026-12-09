@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { applyHostSettings, createHostSettingsSync, HOST_SETTINGS_KEY, restoreHostSettings, SHELL_KEY } from '../src/core/hostSettings.js'
-import { bootPlugin } from './loader-boot.mjs'
+import { bootPlugin, READY } from './loader-boot.mjs'
 
 /** A machine store whose next read waits until `release()`. */
 function slowMachine(values) {
@@ -75,7 +75,7 @@ test('core: each run reads the latest toggle; a failing run never blocks the nex
   assert.deepEqual(seen, [true, true, true], 'every queued run reconciles to the latest wanted state')
 })
 
-test('loader: palette on, then off while the first read is pending → the original value stays', async t => {
+test('loader: palette on, then off while the first read is pending → the original value stays', { skip: !READY && 'dev dependencies not installed' }, async t => {
   const store = slowMachine({ [SHELL_KEY]: 'true' })
   const boot = await bootPlugin(t, { storage: { enabled: false }, tweak: () => undefined })
   window.hermesDesktop.uiPreferences = store.uiPreferences

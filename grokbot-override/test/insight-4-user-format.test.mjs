@@ -10,7 +10,7 @@ import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 
 import { keepLineBreaks, looksLikeMarkdown } from '../src/core/userMarkdown.js'
-import { bootPlugin } from './loader-boot.mjs'
+import { bootPlugin, READY } from './loader-boot.mjs'
 
 const ready = existsSync(new URL('../node_modules/esbuild', import.meta.url)) && existsSync(new URL('../node_modules/react-dom', import.meta.url))
 const skip = !ready && 'dev dependencies not installed'
@@ -53,7 +53,7 @@ test('render: a user bubble with markdown uses the safe renderer; plain text sta
   assert.match(bubbles[2], /data-preview-only="true"/, 'a typed path stays inert')
 })
 
-test('the override\'s actions are listed in Hermes\'s shortcuts panel, unbound', async t => {
+test('the override\'s actions are listed in Hermes\'s shortcuts panel, unbound', { skip: !READY && 'dev dependencies not installed' }, async t => {
   const boot = await bootPlugin(t)
   const keybinds = boot.panes.filter(c => c.area === 'keybinds')
   const ids = keybinds.map(c => c.data.id)

@@ -9,7 +9,7 @@ import test from 'node:test'
 
 import { APPEARANCE_PATH, applyHostSettings, HOST_SETTINGS_KEY, redesignOnScreen, restoreHostSettings, SHELL_KEY } from '../src/core/hostSettings.js'
 import { CONTRACT, probeContract } from '../src/core/contract.js'
-import { bootPlugin } from './loader-boot.mjs'
+import { bootPlugin, READY } from './loader-boot.mjs'
 
 /** A fake machine store behind window.hermesDesktop.uiPreferences. */
 function machine(values = {}, { exists = true } = {}) {
@@ -112,7 +112,7 @@ test('the contract lists the ui-preferences door as optional, and a capability o
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
 
-test('loader: first start applies; the palette toggle off restores; on again re-applies; reload changes nothing', async t => {
+test('loader: first start applies; the palette toggle off restores; on again re-applies; reload changes nothing', { skip: !READY && 'dev dependencies not installed' }, async t => {
   const store = machine({ [SHELL_KEY]: 'true' })
   const boot = await bootPlugin(t, { tweak: () => undefined })
   // bootPlugin installs its own window.hermesDesktop; add the door to it and start again.
@@ -134,7 +134,7 @@ test('loader: first start applies; the palette toggle off restores; on again re-
   assert.equal(store.state.values[SHELL_KEY], 'false')
 })
 
-test('loader: no door and the redesign on screen → the one-time banner; dismissed, it stays away', async t => {
+test('loader: no door and the redesign on screen → the one-time banner; dismissed, it stays away', { skip: !READY && 'dev dependencies not installed' }, async t => {
   const boot = await bootPlugin(t, { smoke: true, tweak: () => (document.documentElement.dataset.shell = 'portal') })
   t.after(() => delete document.documentElement.dataset.shell)
   await settle()
@@ -142,7 +142,7 @@ test('loader: no door and the redesign on screen → the one-time banner; dismis
   assert.equal(boot.store.get('hostSettings'), undefined, 'nothing recorded: nothing was written')
 })
 
-test('loader: a dismissed banner is not shown again', async t => {
+test('loader: a dismissed banner is not shown again', { skip: !READY && 'dev dependencies not installed' }, async t => {
   const boot = await bootPlugin(t, { smoke: true, storage: { hostSettingsBanner: true }, tweak: () => (document.documentElement.dataset.shell = 'portal') })
   t.after(() => delete document.documentElement.dataset.shell)
   await settle()
