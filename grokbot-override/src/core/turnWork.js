@@ -15,7 +15,8 @@
 //   row is drawn.
 //
 // - **Helper cards.** Delegated work is a card that is never folded:
-//   * `delegate_task` calls: one card per child task (its goal), with live
+//   * `delegate_task` calls that spawn (or continue) a run (delegateAction;
+//     list / steer / stop stay tool rows): one card per child task, with live
 //     status from Hermes's `subagent.*` frames (tui_gateway/tool_progress.py
 //     _progress_subagent, contract tui_gateway/contracts/events.py
 //     SubagentEventPayload; the reducer keeps them in `chat.subagents`) and,
@@ -86,9 +87,34 @@ export function peerMessage(tool) {
 
 // ── delegated children ──────────────────────────────────────────────────────
 
-/** The child goals a `delegate_task` call asked for, in order. */
+/**
+ * What a `delegate_task` call does: `spawn` (also when it names no action),
+ * `continue`, or a control action. Hermes's actions are spawn / list / steer /
+ * stop / continue (tools/delegate_task_tool.py DELEGATE_TASK_SCHEMA `action`);
+ * list / steer / stop return at once and start nothing
+ * (agent/subagents/registry.py `_CONTROL_ACTIONS`), and any other action is
+ * refused. Only spawn, and a continue that starts a run, draw helper cards;
+ * every other call stays an ordinary tool row with its output.
+ */
+export function delegateAction(tool) {
+  const action = toolArgs(tool).action
+  const value = typeof action === 'string' ? action.trim().toLowerCase() : ''
+  return !value || value === 'spawn' ? 'spawn' : value
+}
+
+/** A continue's result shows a run started: the dispatch handle (new
+ *  `delegation_id`, same subagent, agent/subagents/continuation.py
+ *  `continue_subagent`) or a joined result; an error means nothing ran. */
+function continueStarted(tool) {
+  const result = resultObject(tool)
+  return Boolean(result && !result.error && (result.delegation_id || Array.isArray(result.results)))
+}
+
+/** The child goals a `delegate_task` call asked for, in order (a continue:
+ *  its one follow-up instruction). */
 export function delegateTasks(tool) {
   const args = toolArgs(tool)
+  if (delegateAction(tool) === 'continue') return [{ index: 0, goal: oneLine(args.message) }]
   if (Array.isArray(args.tasks) && args.tasks.length) {
     return args.tasks.map((task, index) => ({ index, goal: oneLine(task?.goal || (typeof task === 'string' ? task : '')) }))
   }
@@ -193,13 +219,17 @@ function delegateCards(tools) {
   const cards = []
   for (const tool of tools) {
     if (String(tool?.name || '') !== DELEGATE_TOOL) continue
+    const action = delegateAction(tool)
+    if (action !== 'spawn' && action !== 'continue') continue
     const results = delegateResults(tool)
+    // A continue runs the same child again: its subagent_id is in the call.
+    const resumed = action === 'continue' && typeof toolArgs(tool).subagent_id === 'string' ? toolArgs(tool).subagent_id.trim() : ''
     for (const task of delegateTasks(tool)) {
       cards.push({
         key: `${tool.id}:${task.index}`,
         tool,
         task,
-        subagentId: results.subagentIds.get(task.index) || '',
+        subagentId: results.subagentIds.get(task.index) || resumed,
         delegationId: results.unitIds.get(task.index) || results.delegationId,
         settled: Boolean(results.byIndex.get(task.index)?.state)
       })
@@ -276,10 +306,15 @@ export function joinHelpers(tools, subagents) {
  *  alone when absent). */
 export function helperCards(tool, { subagents = {}, turnRunning = false, joined } = {}) {
   const name = String(tool?.name || '')
-  if (name === DELEGATE_TOOL) {
+  const action = name === DELEGATE_TOOL ? delegateAction(tool) : ''
+  if (action === 'spawn' || action === 'continue') {
     const tasks = delegateTasks(tool)
     const { byIndex, background, error } = delegateResults(tool)
     const runs = joined || joinHelpers([tool], subagents)
+    // A continue is a card once it started its run (its result, or while the
+    // call runs, the child's own frames); refused, it is the tool row with
+    // Hermes's error.
+    if (action === 'continue' && !continueStarted(tool) && !(tool.status === 'running' && runs.has(`${tool.id}:0`))) return []
     return tasks.map(task => {
       const stored = byIndex.get(task.index)
       const live = runs.get(`${tool.id}:${task.index}`) || null

@@ -44280,8 +44280,18 @@ function peerMessage(tool) {
   const text3 = PEER_TEXT_RE.exec(command);
   return { to, text: oneLine(text3 ? text3[1] : "") };
 }
+function delegateAction(tool) {
+  const action = toolArgs(tool).action;
+  const value = typeof action === "string" ? action.trim().toLowerCase() : "";
+  return !value || value === "spawn" ? "spawn" : value;
+}
+function continueStarted(tool) {
+  const result = resultObject(tool);
+  return Boolean(result && !result.error && (result.delegation_id || Array.isArray(result.results)));
+}
 function delegateTasks(tool) {
   const args = toolArgs(tool);
+  if (delegateAction(tool) === "continue") return [{ index: 0, goal: oneLine(args.message) }];
   if (Array.isArray(args.tasks) && args.tasks.length) {
     return args.tasks.map((task, index) => ({ index, goal: oneLine(task?.goal || (typeof task === "string" ? task : "")) }));
   }
@@ -44362,13 +44372,16 @@ function delegateCards(tools) {
   const cards = [];
   for (const tool of tools) {
     if (String(tool?.name || "") !== DELEGATE_TOOL) continue;
+    const action = delegateAction(tool);
+    if (action !== "spawn" && action !== "continue") continue;
     const results = delegateResults(tool);
+    const resumed = action === "continue" && typeof toolArgs(tool).subagent_id === "string" ? toolArgs(tool).subagent_id.trim() : "";
     for (const task of delegateTasks(tool)) {
       cards.push({
         key: `${tool.id}:${task.index}`,
         tool,
         task,
-        subagentId: results.subagentIds.get(task.index) || "",
+        subagentId: results.subagentIds.get(task.index) || resumed,
         delegationId: results.unitIds.get(task.index) || results.delegationId,
         settled: Boolean(results.byIndex.get(task.index)?.state)
       });
@@ -44423,10 +44436,12 @@ function joinHelpers(tools, subagents) {
 }
 function helperCards(tool, { subagents = {}, turnRunning = false, joined } = {}) {
   const name = String(tool?.name || "");
-  if (name === DELEGATE_TOOL) {
+  const action = name === DELEGATE_TOOL ? delegateAction(tool) : "";
+  if (action === "spawn" || action === "continue") {
     const tasks = delegateTasks(tool);
     const { byIndex, background, error } = delegateResults(tool);
     const runs = joined || joinHelpers([tool], subagents);
+    if (action === "continue" && !continueStarted(tool) && !(tool.status === "running" && runs.has(`${tool.id}:0`))) return [];
     return tasks.map((task) => {
       const stored = byIndex.get(task.index);
       const live = runs.get(`${tool.id}:${task.index}`) || null;

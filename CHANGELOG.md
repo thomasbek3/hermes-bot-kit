@@ -16,7 +16,8 @@
   thinking, tool rows and background lines, and it stays open when the turn is re-read. No row
   for a turn without tool steps; **show work rows** still shows everything. Delegated work is a
   **Helper** card per child task (goal, Working / Done / Failed with time, **Stop** through
-  Hermes's `subagent.interrupt`, the answer behind a fold), from Hermes's `subagent.*` frames
+  Hermes's `subagent.interrupt`, the answer behind a fold; `delegate_task` list / steer / stop
+  calls stay ordinary tool rows with their output), from Hermes's `subagent.*` frames
   live and the `delegate_task` result after a reload, joined by Hermes's `subagent_id` /
   `delegation_id` so a second task with the same goal never takes over an earlier card or its
   Stop; a bot-to-bot message is a

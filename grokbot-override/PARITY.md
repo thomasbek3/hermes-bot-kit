@@ -160,7 +160,12 @@ the plugin's `/email-drafts` command through `slash.exec`), sent once on **Send*
 
 Beyond stock: **helper cards** (Rakazo-style typed blocks; stock shows delegated children in the composer's
 status stack, `app/chat/composer/status-stack/subagent-section.tsx`, not in the chat). A `delegate_task` call
-draws one compact card per child task, never folded: **Helper** (or **Helper 1**, **Helper 2**), the goal on one
+that spawns children (no `action`, or `spawn`) draws one compact card per child task, never folded, and a
+`continue` that started a run (its result is the dispatch handle or a joined result) draws one card with the
+follow-up instruction as its task. The control actions `list`, `steer` and `stop`
+(`agent/subagents/registry.py` `_CONTROL_ACTIONS`; the action enum is in `tools/delegate_task_tool.py`), any other
+action, and a refused `continue` start nothing: they stay ordinary tool rows with their output, folded like any
+step and shown with **show work rows** (`test/turn-work-review1.test.mjs`). A card: **Helper** (or **Helper 1**, **Helper 2**), the goal on one
 line, a status dot with **Working** / **Done** / **Failed** / **Stopped** / **Running in background** and the
 elapsed or final time, and the child's answer behind an **Answer** fold. Live status comes from Hermes's
 `subagent.spawn_requested/start/progress/thinking/tool/complete` frames (`tui_gateway/tool_progress.py`

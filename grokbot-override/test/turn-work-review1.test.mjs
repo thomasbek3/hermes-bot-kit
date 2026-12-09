@@ -153,3 +153,37 @@ test('the working folder comes from Hermes: session.resume info.cwd and session.
   await controller.open()
   assert.equal(controller.get().chat.cwd, '/srv/bot')
 })
+
+// ── 3. control calls ──────────────────────────────────────────────────────
+
+// tools/delegate_task_tool.py: action enum spawn / list / steer / stop / continue;
+// agent/subagents/registry.py _CONTROL_ACTIONS = {list, steer, stop} return at once.
+const listResult = JSON.stringify({ action: 'list', count: 1, subagents: [{ subagent_id: 'sa-1', goal: 'Find flights', status: 'running' }] })
+const controls = [
+  delegateCall('c1', { action: 'list' }, { result: listResult }),
+  delegateCall('c2', { action: 'steer', subagent_id: 'sa-1', message: 'Only direct flights' }, { result: JSON.stringify({ action: 'steer', subagent_id: 'sa-1', status: 'queued' }) }),
+  delegateCall('c3', { action: 'stop', subagent_id: 'sa-1' }, { result: JSON.stringify({ action: 'stop', subagent_id: 'sa-1', status: 'interrupt_requested' }) }),
+  delegateCall('c4', { action: 'pause', subagent_id: 'sa-1' }, { result: JSON.stringify({ error: "Unknown action 'pause'." }) })
+]
+
+test('list / steer / stop (and any other control action) stay ordinary tool rows with their output', () => {
+  const items = turn('u1', controls)
+  const closed = withTurnWork(items, {})
+  assert.equal(closed.filter(item => item.kind === 'helper').length, 0, 'no fake helper cards')
+  assert.equal(closed.find(item => item.kind === 'work-fold').steps, 4, 'each is a folded step')
+  const shown = withTurnWork(items, { showWork: true })
+  assert.equal(shown.filter(item => item.kind === 'helper').length, 0, 'not with "show work rows" either')
+  const rows = shown.find(item => item.kind === 'tools').tools
+  assert.deepEqual(rows.map(row => row.id), ['c1', 'c2', 'c3', 'c4'])
+  assert.equal(rows[0].result, listResult, 'the output stays on the row')
+})
+
+test('spawn (named or implied) and a continue that started a run are helper cards', () => {
+  const spawn = delegateCall('s1', { action: 'spawn', tasks: [{ goal: 'Find hotels' }] }, { result: JSON.stringify({ results: [{ task_index: 0, status: 'completed', summary: 'Hotel A' }] }) })
+  const resumed = delegateCall('k1', { action: 'continue', subagent_id: 'sa-1', message: 'Now book the cheapest' }, { result: JSON.stringify({ status: 'dispatched', delegation_id: 'dlg-7', goals: ['Now book the cheapest'], subagent_ids: ['sa-1'] }) })
+  const refused = delegateCall('k2', { action: 'continue', subagent_id: 'sa-9', message: 'Again' }, { result: JSON.stringify({ error: "No finished subagent 'sa-9' in this conversation's spawn tree can be continued" }) })
+  const out = withTurnWork(turn('u1', [spawn, resumed, refused]), { showWork: true })
+  const cards = out.filter(item => item.kind === 'helper')
+  assert.deepEqual(cards.map(card => card.task), ['Find hotels', 'Now book the cheapest'])
+  assert.deepEqual(out.find(item => item.kind === 'tools').tools.map(row => row.id), ['k2'], 'a refused continue is a tool row with its error')
+})
