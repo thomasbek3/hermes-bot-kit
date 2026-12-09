@@ -205,9 +205,12 @@ export async function memoryNodeText(bot: any, id: string): Promise<string> {
 
 /** Rewrite one entry (Hermes's memory lock; refused if it changed meanwhile).
  *  The edited entry is not NEW to you: its new fingerprint joins the record. */
-export async function editMemoryEntry(bot: any, id: string, content: string) {
+export async function editMemoryEntry(bot: any, id: string, content: string, { onWritten }: { onWritten?: () => void } = {}) {
   const before = new Set(((insight.get()[sectionKey('memory', bot)]?.data?.entries || []) as any[]).map(e => e.fingerprint))
   await rest(editNodeRequest(scopeFor(bot), id, content))
+  // The write landed: the caller closes its draft before the reload shows
+  // the new list (so the edited row never flashes as "changed or removed").
+  onWritten?.()
   // Recorded before the new list is shown, so the open section's reload
   // never marks the user's own edit NEW.
   await loadMemory(bot, data => {

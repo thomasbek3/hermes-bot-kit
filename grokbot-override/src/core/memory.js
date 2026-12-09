@@ -63,11 +63,19 @@ export function memoryFrom(graph, status) {
   const cards = Array.isArray(graph?.memory) ? graph.memory : []
   const nodes = Array.isArray(graph?.nodes) ? graph.nodes : []
   const memoryNodes = nodes.filter(node => node?.kind === 'memory')
+  const seenKeys = new Map()
   const entries = memoryNodes.map((node, i) => {
     const fingerprint = fingerprintOf(node.id)
     const card = cards.find(c => c?.fingerprint === fingerprint && c?.source === node.memorySource) || cards[i] || {}
     const source = node.memorySource === 'profile' ? 'profile' : 'memory'
-    return { id: String(node.id), source, fingerprint, text: plainText(card.body || node.label || ''), cut: String(card.body || '').length >= 1200 }
+    // `key`: the row's identity across reloads (review round 2): what the
+    // entry says, never where it sits; `id` is Hermes's current positional
+    // id, used only for the request.
+    const base = `${source}:${fingerprint || `at${i}`}`
+    const n = seenKeys.get(base) || 0
+    seenKeys.set(base, n + 1)
+    const key = n ? `${base}#${n}` : base
+    return { id: String(node.id), key, source, fingerprint, text: plainText(card.body || node.label || ''), cut: String(card.body || '').length >= 1200 }
   })
   const skills = nodes
     .filter(node => node?.kind === 'skill' && (node.createdBy === 'agent' || node.createdBy === 'learn') && node.state !== 'archived')

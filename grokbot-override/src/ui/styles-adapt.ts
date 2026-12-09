@@ -940,6 +940,7 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
 .gbo-perm-preview.is-hermes { color: var(--color-ink); }
 /* Memory: plain sentences, a small NEW tag, the learned skills under them. */
 .gbo-memory-row { min-height: 32px; }
+.gbo-memory-edit.is-orphan .gbo-memory-orphan { padding: 0 0 4px; color: var(--color-ink); }
 .gbo-memory-text { display: block; font-size: 13px; line-height: 18px; color: var(--color-ink); white-space: normal; overflow-wrap: anywhere; }
 .gbo-memory-new {
   display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 4px; vertical-align: 1px;

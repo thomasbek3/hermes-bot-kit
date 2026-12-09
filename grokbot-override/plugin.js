@@ -53233,6 +53233,7 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
 .gbo-perm-preview.is-hermes { color: var(--color-ink); }
 /* Memory: plain sentences, a small NEW tag, the learned skills under them. */
 .gbo-memory-row { min-height: 32px; }
+.gbo-memory-edit.is-orphan .gbo-memory-orphan { padding: 0 0 4px; color: var(--color-ink); }
 .gbo-memory-text { display: block; font-size: 13px; line-height: 18px; color: var(--color-ink); white-space: normal; overflow-wrap: anywhere; }
 .gbo-memory-new {
   display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 4px; vertical-align: 1px;
@@ -64992,11 +64993,16 @@ function memoryFrom(graph, status) {
   const cards = Array.isArray(graph?.memory) ? graph.memory : [];
   const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
   const memoryNodes = nodes.filter((node) => node?.kind === "memory");
+  const seenKeys = /* @__PURE__ */ new Map();
   const entries = memoryNodes.map((node, i) => {
     const fingerprint = fingerprintOf(node.id);
     const card = cards.find((c2) => c2?.fingerprint === fingerprint && c2?.source === node.memorySource) || cards[i] || {};
     const source = node.memorySource === "profile" ? "profile" : "memory";
-    return { id: String(node.id), source, fingerprint, text: plainText(card.body || node.label || ""), cut: String(card.body || "").length >= 1200 };
+    const base4 = `${source}:${fingerprint || `at${i}`}`;
+    const n = seenKeys.get(base4) || 0;
+    seenKeys.set(base4, n + 1);
+    const key = n ? `${base4}#${n}` : base4;
+    return { id: String(node.id), key, source, fingerprint, text: plainText(card.body || node.label || ""), cut: String(card.body || "").length >= 1200 };
   });
   const skills = nodes.filter((node) => node?.kind === "skill" && (node.createdBy === "agent" || node.createdBy === "learn") && node.state !== "archived").map((node) => ({ id: String(node.id), name: String(node.label || node.id), by: node.createdBy, uses: Number(node.useCount) || 0, state: String(node.state || "active") }));
   const provider = String(status?.active || "").trim();
@@ -65158,9 +65164,10 @@ async function memoryNodeText(bot, id) {
   const answer = await rest(nodeDetailRequest(scopeFor(bot), id));
   return String(answer?.content ?? "");
 }
-async function editMemoryEntry(bot, id, content) {
+async function editMemoryEntry(bot, id, content, { onWritten } = {}) {
   const before = new Set((insight.get()[sectionKey("memory", bot)]?.data?.entries || []).map((e2) => e2.fingerprint));
   await rest(editNodeRequest(scopeFor(bot), id, content));
+  onWritten?.();
   await loadMemory(bot, (data) => {
     const after = data?.entries || [];
     const seen = memorySeen(bot) || [];
@@ -65524,29 +65531,35 @@ function PermissionsBody({ bot }) {
 import * as React25 from "react";
 import { jsx as jsx27, jsxs as jsxs25 } from "react/jsx-runtime";
 var MANAGE_IN_HERMES3 = "This bot’s Hermes has no memory API here. Manage it in Hermes → Agent settings → Memory.";
-function EntryRow({ bot, entry, isNew, onKeep }) {
+function EntryRow({
+  bot,
+  entry,
+  isNew,
+  onKeep,
+  draft,
+  onDraft
+}) {
   const owner = useOwner(bot);
-  const [editing, setEditing] = React25.useState(null);
   const [busy, setBusy] = React25.useState(false);
   const [error, setError] = React25.useState("");
   const [forgetting, setForgetting] = React25.useState(false);
-  if (editing !== null) {
+  if (draft !== null) {
     return /* @__PURE__ */ jsxs25(
       "form",
       {
         className: "gbo-insight-form gbo-memory-edit",
         onSubmit: (event) => {
           event.preventDefault();
-          if (!editing.trim()) return setError("An entry can’t be empty. Use Forget instead.");
+          if (!draft.trim()) return setError("An entry can’t be empty. Use Forget instead.");
           setBusy(true);
           setError("");
-          editMemoryEntry(bot, entry.id, editing.trim()).then(() => owner.isCurrent() && setEditing(null)).catch((err2) => owner.isCurrent() && setError(restDetail(err2))).finally(() => owner.isCurrent() && setBusy(false));
+          editMemoryEntry(bot, entry.id, draft.trim(), { onWritten: () => owner.isCurrent() && onDraft(null) }).catch((err2) => owner.isCurrent() && setError(restDetail(err2))).finally(() => owner.isCurrent() && setBusy(false));
         },
         children: [
-          /* @__PURE__ */ jsx27("textarea", { className: "gbo-textarea", "aria-label": "Edit memory entry", value: editing, onChange: (event) => setEditing(event.target.value) }),
+          /* @__PURE__ */ jsx27("textarea", { className: "gbo-textarea", "aria-label": "Edit memory entry", value: draft, onChange: (event) => onDraft(event.target.value) }),
           error ? /* @__PURE__ */ jsx27("div", { className: "gbo-form-error", children: error }) : null,
           /* @__PURE__ */ jsxs25("div", { className: "gbo-insight-form-actions", children: [
-            /* @__PURE__ */ jsx27("button", { type: "button", className: "gbo-btn is-ghost is-small", disabled: busy, onClick: () => setEditing(null), children: "Cancel" }),
+            /* @__PURE__ */ jsx27("button", { type: "button", className: "gbo-btn is-ghost is-small", disabled: busy, onClick: () => onDraft(null), children: "Cancel" }),
             /* @__PURE__ */ jsx27("button", { type: "submit", className: "gbo-btn is-primary is-small", disabled: busy, children: busy ? "Saving…" : "Save" })
           ] })
         ]
@@ -65574,7 +65587,7 @@ function EntryRow({ bot, entry, isNew, onKeep }) {
           onClick: () => {
             setBusy(true);
             setError("");
-            memoryNodeText(bot, entry.id).then((text3) => owner.isCurrent() && setEditing(text3)).catch((err2) => owner.isCurrent() && setError(restDetail(err2))).finally(() => owner.isCurrent() && setBusy(false));
+            memoryNodeText(bot, entry.id).then((text3) => owner.isCurrent() && onDraft(text3)).catch((err2) => owner.isCurrent() && setError(restDetail(err2))).finally(() => owner.isCurrent() && setBusy(false));
           },
           children: /* @__PURE__ */ jsx27(IconEdit, {})
         }
@@ -65601,6 +65614,33 @@ function EntryRow({ bot, entry, isNew, onKeep }) {
       }
     )
   ] });
+}
+var SAVE_AS_NEW_PREFIX = "Please remember this: ";
+var ORPHAN_NOTE = "This memory changed or was removed. Save your text as a new memory, or discard it.";
+function OrphanDraft({ bot, draft, onDraft }) {
+  const [error, setError] = React25.useState("");
+  return /* @__PURE__ */ jsxs25(
+    "form",
+    {
+      className: "gbo-insight-form gbo-memory-edit is-orphan",
+      onSubmit: (event) => {
+        event.preventDefault();
+        const text3 = draft.text.trim();
+        if (!text3) return setError("There’s nothing to save. Discard it instead.");
+        draftTexts.recover(draftOwnerKey(bot), `${SAVE_AS_NEW_PREFIX}${text3}`, "From Memory: send this and the bot saves it as a new memory.");
+        onDraft(null);
+      },
+      children: [
+        /* @__PURE__ */ jsx27("div", { className: "gbo-insight-note gbo-memory-orphan", role: "status", children: ORPHAN_NOTE }),
+        /* @__PURE__ */ jsx27("textarea", { className: "gbo-textarea", "aria-label": "Your unsaved memory text", value: draft.text, onChange: (event) => onDraft(event.target.value) }),
+        error ? /* @__PURE__ */ jsx27("div", { className: "gbo-form-error", children: error }) : null,
+        /* @__PURE__ */ jsxs25("div", { className: "gbo-insight-form-actions", children: [
+          /* @__PURE__ */ jsx27("button", { type: "button", className: "gbo-btn is-ghost is-small", onClick: () => onDraft(null), children: "Discard" }),
+          /* @__PURE__ */ jsx27("button", { type: "submit", className: "gbo-btn is-primary is-small", title: "Puts “Please remember this: …” in this bot’s message box for you to send", children: "Save as new…" })
+        ] })
+      ]
+    }
+  );
 }
 function SkillRow({ bot, skill }) {
   const owner = useOwner(bot);
@@ -65685,6 +65725,15 @@ function MemoryBody({ bot }) {
   const shownNew = look || newFingerprints(entries, memorySeen(bot));
   const newCount = entries.filter((e2) => shownNew.has(e2.fingerprint)).length;
   const count = !loaded ? null : newCount ? `${entries.length} · ${newCount} new` : entries.length;
+  const [drafts, setDrafts] = React25.useState({});
+  const setDraft = (entry) => (text3) => setDrafts((current) => {
+    const next = { ...current };
+    if (text3 === null) delete next[entry.key];
+    else next[entry.key] = { key: entry.key, source: entry.source, text: text3 };
+    return next;
+  });
+  const liveKeys = new Set(entries.map((e2) => e2.key));
+  const orphans = data ? Object.values(drafts).filter((d2) => !liveKeys.has(d2.key)) : [];
   const keep = (fingerprint) => setLook((current) => {
     const set = new Set(current || []);
     set.delete(fingerprint);
@@ -65701,8 +65750,20 @@ function MemoryBody({ bot }) {
       const list2 = entries.filter((e2) => e2.source === source);
       return /* @__PURE__ */ jsxs25("div", { className: "gbo-perm-list gbo-memory-list", role: "group", "aria-label": SOURCE_LABELS[source], children: [
         /* @__PURE__ */ jsx27("div", { className: "gbo-perm-head", children: /* @__PURE__ */ jsx27("span", { className: "gbo-perm-title", children: SOURCE_LABELS[source] }) }),
-        !list2.length ? /* @__PURE__ */ jsx27("div", { className: "panel-empty gbo-panel-empty", children: "Nothing yet." }) : null,
-        list2.map((entry) => /* @__PURE__ */ jsx27(EntryRow, { bot, entry, isNew: shownNew.has(entry.fingerprint), onKeep: () => keep(entry.fingerprint) }, entry.id))
+        !list2.length && !orphans.some((d2) => d2.source === source) ? /* @__PURE__ */ jsx27("div", { className: "panel-empty gbo-panel-empty", children: "Nothing yet." }) : null,
+        list2.map((entry) => /* @__PURE__ */ jsx27(
+          EntryRow,
+          {
+            bot,
+            entry,
+            isNew: shownNew.has(entry.fingerprint),
+            onKeep: () => keep(entry.fingerprint),
+            draft: drafts[entry.key] ? drafts[entry.key].text : null,
+            onDraft: setDraft(entry)
+          },
+          entry.key
+        )),
+        orphans.filter((d2) => d2.source === source).map((d2) => /* @__PURE__ */ jsx27(OrphanDraft, { bot, draft: d2, onDraft: setDraft(d2) }, `orphan:${d2.key}`))
       ] }, source);
     }) : null,
     data && skills.length ? /* @__PURE__ */ jsxs25("div", { className: "gbo-perm-list gbo-memory-list", role: "group", "aria-label": "Skills it learned", children: [

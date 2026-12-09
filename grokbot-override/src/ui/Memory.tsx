@@ -13,35 +13,54 @@ import { IconSpark } from './icons'
 import { InsightSection, keyedByBot, ReloadButton, SectionStatus, useOwner, useSectionOpen } from './InsightSection'
 import { deleteMemoryNode, editMemoryEntry, insight, loadMemory, memoryNodeText, memorySeen, sectionKey, setMemorySeen } from './insightActions'
 import { Confirm } from './kit'
+import { draftOwnerKey, draftTexts } from '../core/drafts.js'
 import { useStore } from './store'
 
 const MANAGE_IN_HERMES = 'This bot’s Hermes has no memory API here. Manage it in Hermes → Agent settings → Memory.'
 
-function EntryRow({ bot, entry, isNew, onKeep }: { bot: any; entry: any; isNew: boolean; onKeep: () => void }) {
+/** An open edit: kept by the section (not the row), keyed by the entry's
+ *  stable key, so a reload — even one that moves or drops the entry — never
+ *  throws away what the user typed (review round 2). */
+type Draft = { key: string; source: string; text: string }
+
+function EntryRow({
+  bot,
+  entry,
+  isNew,
+  onKeep,
+  draft,
+  onDraft
+}: {
+  bot: any
+  entry: any
+  isNew: boolean
+  onKeep: () => void
+  draft: null | string
+  onDraft: (text: null | string) => void
+}) {
   const owner = useOwner(bot)
-  const [editing, setEditing] = React.useState<null | string>(null)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
   const [forgetting, setForgetting] = React.useState(false)
-  if (editing !== null) {
+  if (draft !== null) {
     return (
       <form
         className="gbo-insight-form gbo-memory-edit"
         onSubmit={event => {
           event.preventDefault()
-          if (!editing.trim()) return setError('An entry can’t be empty. Use Forget instead.')
+          if (!draft.trim()) return setError('An entry can’t be empty. Use Forget instead.')
           setBusy(true)
           setError('')
-          editMemoryEntry(bot, entry.id, editing.trim())
-            .then(() => owner.isCurrent() && setEditing(null))
+          // `entry.id` is Hermes's id for this entry in the latest list.
+          editMemoryEntry(bot, entry.id, draft.trim(), { onWritten: () => owner.isCurrent() && onDraft(null) })
             .catch((err: any) => owner.isCurrent() && setError(restDetail(err)))
             .finally(() => owner.isCurrent() && setBusy(false))
         }}
       >
-        <textarea className="gbo-textarea" aria-label="Edit memory entry" value={editing} onChange={event => setEditing(event.target.value)} />
+        <textarea className="gbo-textarea" aria-label="Edit memory entry" value={draft} onChange={event => onDraft(event.target.value)} />
         {error ? <div className="gbo-form-error">{error}</div> : null}
         <div className="gbo-insight-form-actions">
-          <button type="button" className="gbo-btn is-ghost is-small" disabled={busy} onClick={() => setEditing(null)}>
+          <button type="button" className="gbo-btn is-ghost is-small" disabled={busy} onClick={() => onDraft(null)}>
             Cancel
           </button>
           <button type="submit" className="gbo-btn is-primary is-small" disabled={busy}>
@@ -76,7 +95,7 @@ function EntryRow({ bot, entry, isNew, onKeep }: { bot: any; entry: any; isNew: 
             setBusy(true)
             setError('')
             memoryNodeText(bot, entry.id)
-              .then(text => owner.isCurrent() && setEditing(text))
+              .then(text => owner.isCurrent() && onDraft(text))
               .catch((err: any) => owner.isCurrent() && setError(restDetail(err)))
               .finally(() => owner.isCurrent() && setBusy(false))
           }}
@@ -104,6 +123,43 @@ function EntryRow({ bot, entry, isNew, onKeep }: { bot: any; entry: any; isNew: 
         }}
       />
     </div>
+  )
+}
+
+/** Hermes v1.0.0 has no request that adds a memory entry (the learning API
+ *  only edits and deletes, agent/learning_mutations.py; `hermes memory` only
+ *  configures providers), so "Save as new" hands the text to this bot's
+ *  composer, unsent, for the bot's own memory tool to add when you send it. */
+export const SAVE_AS_NEW_PREFIX = 'Please remember this: '
+const ORPHAN_NOTE = 'This memory changed or was removed. Save your text as a new memory, or discard it.'
+
+function OrphanDraft({ bot, draft, onDraft }: { bot: any; draft: Draft; onDraft: (text: null | string) => void }) {
+  const [error, setError] = React.useState('')
+  return (
+    <form
+      className="gbo-insight-form gbo-memory-edit is-orphan"
+      onSubmit={event => {
+        event.preventDefault()
+        const text = draft.text.trim()
+        if (!text) return setError('There’s nothing to save. Discard it instead.')
+        draftTexts.recover(draftOwnerKey(bot), `${SAVE_AS_NEW_PREFIX}${text}`, 'From Memory: send this and the bot saves it as a new memory.')
+        onDraft(null)
+      }}
+    >
+      <div className="gbo-insight-note gbo-memory-orphan" role="status">
+        {ORPHAN_NOTE}
+      </div>
+      <textarea className="gbo-textarea" aria-label="Your unsaved memory text" value={draft.text} onChange={event => onDraft(event.target.value)} />
+      {error ? <div className="gbo-form-error">{error}</div> : null}
+      <div className="gbo-insight-form-actions">
+        <button type="button" className="gbo-btn is-ghost is-small" onClick={() => onDraft(null)}>
+          Discard
+        </button>
+        <button type="submit" className="gbo-btn is-primary is-small" title="Puts “Please remember this: …” in this bot’s message box for you to send">
+          Save as new…
+        </button>
+      </div>
+    </form>
   )
 }
 
@@ -202,6 +258,18 @@ function MemoryBody({ bot }: { bot: any }) {
   const shownNew = look || newFingerprints(entries, memorySeen(bot))
   const newCount = entries.filter(e => shownNew.has(e.fingerprint)).length
   const count = !loaded ? null : newCount ? `${entries.length} · ${newCount} new` : entries.length
+  // Open edits by the entry's stable key; one whose entry is gone stays,
+  // shown as changed or removed, until saved as new or discarded.
+  const [drafts, setDrafts] = React.useState<Record<string, Draft>>({})
+  const setDraft = (entry: { key: string; source: string }) => (text: null | string) =>
+    setDrafts(current => {
+      const next = { ...current }
+      if (text === null) delete next[entry.key]
+      else next[entry.key] = { key: entry.key, source: entry.source, text }
+      return next
+    })
+  const liveKeys = new Set(entries.map(e => e.key))
+  const orphans = data ? Object.values(drafts).filter(d => !liveKeys.has(d.key)) : []
   const keep = (fingerprint: string) =>
     setLook(current => {
       const set = new Set(current || [])
@@ -220,10 +288,23 @@ function MemoryBody({ bot }: { bot: any }) {
                 <div className="gbo-perm-head">
                   <span className="gbo-perm-title">{(SOURCE_LABELS as any)[source]}</span>
                 </div>
-                {!list.length ? <div className="panel-empty gbo-panel-empty">Nothing yet.</div> : null}
+                {!list.length && !orphans.some(d => d.source === source) ? <div className="panel-empty gbo-panel-empty">Nothing yet.</div> : null}
                 {list.map(entry => (
-                  <EntryRow key={entry.id} bot={bot} entry={entry} isNew={shownNew.has(entry.fingerprint)} onKeep={() => keep(entry.fingerprint)} />
+                  <EntryRow
+                    key={entry.key}
+                    bot={bot}
+                    entry={entry}
+                    isNew={shownNew.has(entry.fingerprint)}
+                    onKeep={() => keep(entry.fingerprint)}
+                    draft={drafts[entry.key] ? drafts[entry.key].text : null}
+                    onDraft={setDraft(entry)}
+                  />
                 ))}
+                {orphans
+                  .filter(d => d.source === source)
+                  .map(d => (
+                    <OrphanDraft key={`orphan:${d.key}`} bot={bot} draft={d} onDraft={setDraft(d)} />
+                  ))}
               </div>
             )
           })
