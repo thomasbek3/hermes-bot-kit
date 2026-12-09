@@ -102,7 +102,9 @@ def extract(gbo_all, cv, kit_all, namespaces):
             rest.add(path)
     used['rest'] = rest
     bridge = set(re.findall(r'hermesDesktop\??\.(\w+)', both))
-    bridge |= set(re.findall(r'\b(?:desktop|bridge)\??\.(\w+)', both))
+    # A `desktop.` / `bridge.` variable, not one inside a dotted name such as
+    # the UI preference key 'hermes.desktop.agentShell.v1'.
+    bridge |= set(re.findall(r'(?<![.\w])(?:desktop|bridge)\??\.(\w+)', both))
     bridge |= set(re.findall(r"kind: 'bridge', target: '(\w+)'", gbo_all))
     used['bridge'] = bridge
     selected = set(re.findall(r'\[(data-[a-z-]+)', both))

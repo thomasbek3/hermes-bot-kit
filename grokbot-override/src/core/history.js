@@ -12,6 +12,7 @@
 //   tools     { id, at, tools: [{ id, name, label, status, summary, duration }] }
 //   notice    { id, text, at }
 
+import { carryRisks } from './outputRisk.js'
 import { shownReplyText } from './silence.js'
 import { argsText, clip } from './tools.js'
 
@@ -546,7 +547,7 @@ export function rebuildItems(current, persisted, keep) {
     if (isPersistedItem(item)) anchor = item.id
     else if (keep(item)) kept.push({ item, anchor })
   }
-  if (!kept.length) return carryKeys(current, persisted)
+  if (!kept.length) return carryRisks(current, carryKeys(current, persisted))
   const ids = new Set(persisted.map(item => item.id))
   const after = new Map()
   const tail = []
@@ -568,5 +569,5 @@ export function rebuildItems(current, persisted, keep) {
     out.push(item)
     if (after.has(item.id)) out.push(...after.get(item.id))
   }
-  return carryKeys(current, [...out, ...tail])
+  return carryRisks(current, carryKeys(current, [...out, ...tail]))
 }

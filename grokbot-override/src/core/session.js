@@ -76,6 +76,7 @@ import {
   rowText
 } from './history.js'
 import { newSubmissionId } from './delivery.js'
+import { carryRisks } from './outputRisk.js'
 import {
   classifySubmitFailure,
   isAdmittedConflict,
@@ -205,6 +206,7 @@ const IDEMPOTENT_EVENTS = new Set([
   'tool.generating',
   'tool.start',
   'tool.complete',
+  'tool.output_risk',
   'status.update',
   'message.reaction',
   // Keyed by child id (core/turnWork.js applySubagentEvent).
@@ -922,7 +924,7 @@ export function createChatController(bot, deps, options = {}) {
     setChat(chat => {
       let items = chat.items
       if (withHistory && Array.isArray(snapshot?.messages)) {
-        items = [...historyToItems(snapshot.messages, { idPrefix: 'r:' }), ...openSendsMissingFrom(items, snapshot.messages)]
+        items = carryRisks(items, [...historyToItems(snapshot.messages, { idPrefix: 'r:' }), ...openSendsMissingFrom(items, snapshot.messages)])
       }
       const running = Boolean(snapshot?.running || snapshot?.info?.running)
       const inflight = snapshot?.inflight && typeof snapshot.inflight === 'object' ? snapshot.inflight : null

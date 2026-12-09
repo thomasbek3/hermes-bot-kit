@@ -60,7 +60,8 @@
     "Computer viewer"
    ],
    "KEYBINDS_AREA": [
-    "Computer viewer"
+    "Computer viewer",
+    "Grokbot Override"
    ],
    "Loader": [
     "Computer viewer"
@@ -169,6 +170,9 @@
     "Grokbot Override"
    ],
    "focusOpenWorkspaceSession": [
+    "Grokbot Override"
+   ],
+   "navigate": [
     "Grokbot Override"
    ],
    "newChat": [
@@ -616,6 +620,9 @@
    "tool.generating": [
     "Grokbot Override"
    ],
+   "tool.output_risk": [
+    "Grokbot Override"
+   ],
    "tool.start": [
     "Computer viewer",
     "Grokbot Override"
@@ -632,6 +639,9 @@
   },
   "rest": {
    "/api/audio/transcribe": [
+    "Grokbot Override"
+   ],
+   "/api/config": [
     "Grokbot Override"
    ],
    "/api/cron/jobs/": [
@@ -656,6 +666,15 @@
     "Grokbot Override"
    ],
    "/api/gateway/restart": [
+    "Grokbot Override"
+   ],
+   "/api/learning/graph": [
+    "Grokbot Override"
+   ],
+   "/api/learning/node": [
+    "Grokbot Override"
+   ],
+   "/api/memory": [
     "Grokbot Override"
    ],
    "/api/messaging/platforms": [
@@ -687,6 +706,15 @@
    ],
    "/api/status": [
     "Grokbot Override"
+   ],
+   "/api/webhooks": [
+    "Grokbot Override"
+   ],
+   "/api/webhooks/{}": [
+    "Grokbot Override"
+   ],
+   "/api/webhooks/{}/enabled": [
+    "Grokbot Override"
    ]
   },
   "bridge": {
@@ -713,6 +741,9 @@
     "Computer viewer"
    ],
    "requestMicrophoneAccess": [
+    "Grokbot Override"
+   ],
+   "uiPreferences": [
     "Grokbot Override"
    ]
   },

@@ -12,6 +12,9 @@ export const host: any = (sdk as any).host
 
 export const PALETTE_AREA: string = (sdk as any).PALETTE_AREA ?? 'palette'
 export const PANES_AREA: string = (sdk as any).PANES_AREA ?? 'panes'
+/** Hermes's keyboard-shortcuts panel (⌘/, lib/keybinds/actions.ts
+ *  KEYBINDS_AREA): plugins list their actions there (KeybindContribution). */
+export const KEYBINDS_AREA: string = (sdk as any).KEYBINDS_AREA ?? 'keybinds'
 
 export const CANONICAL_HYDRATION_TIMEOUT_MS: number = Number.isFinite((sdk as any).BOT_CHAT_SESSION_HYDRATION_TIMEOUT_MS)
   ? (sdk as any).BOT_CHAT_SESSION_HYDRATION_TIMEOUT_MS

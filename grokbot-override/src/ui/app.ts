@@ -50,7 +50,8 @@ import { looksUnsupported } from '../core/outcomes.js'
 import { resetMarker, SEEN_KEY, seenFrom, stepMarker } from '../core/newMarker.js'
 import { createRoom, createRoomController, createRoomRequester, listRooms, ROOM_LIST_MS, roomRoute } from '../core/rooms.js'
 import { createBackgroundPolls, createIdleRotation } from '../core/backgroundPolls.js'
-import { CANONICAL_HYDRATION_TIMEOUT_MS, host, queryClient, readPluginStorage, sdk } from './sdk'
+import { CANONICAL_HYDRATION_TIMEOUT_MS, desktopBridge, host, queryClient, readPluginStorage, sdk } from './sdk'
+import { APPEARANCE_PATH, applyHostSettings, BANNER_KEY, createHostSettingsSync, hasHostRecord, HOST_SETTINGS_KEY, redesignOnScreen, restoreHostSettings, SHELL_KEY } from '../core/hostSettings.js'
 // ── roster-side parity (R6 R9 R11-R13 R15 P3 P4 P6 C21 C25) ──
 import { effectiveMeta } from '../core/botMeta.js'
 import { gatewayMetaFor } from '../core/gatewayMeta.js'
@@ -119,6 +120,9 @@ export interface SectionsState {
 export const app = {
   ctx: null as any,
   enabled: createStore<boolean>(false),
+  // Batch 43 item 0: the one-time "turn the redesigned interface off" banner,
+  // shown only when this shell has no ui-preferences door for the plugin.
+  hostBanner: createStore<boolean>(false),
   roster: createStore<RosterState>({
     rows: [],
     sources: [],
@@ -368,6 +372,9 @@ function storageSet(key: string, value: unknown) {
     /* holds for this window */
   }
 }
+
+/** The override's own plugin storage, for modules outside app.ts. */
+export const pluginStorage = { get: storageGet, set: storageSet }
 
 // ── roster ───────────────────────────────────────────────────────────────
 
@@ -2053,6 +2060,81 @@ export function setEnabled(value: boolean) {
   app.enabled.set(next)
   if (next) enable()
   else disable()
+  void syncHostSettings(next)
+}
+
+const hostStorage = { get: storageGet, set: storageSet }
+
+/** Batch 43 item 0 (core/hostSettings.js): on, the Desktop settings the
+ *  override needs (classic interface); off, what the user had back. Only on
+ *  an explicit toggle and at start; a plugin reload (stop) changes nothing.
+ *  Transitions run one at a time, each against the latest toggle
+ *  (createHostSettingsSync), so a quick on → off always ends restored. */
+export function syncHostSettings(on: boolean): Promise<void> {
+  if (isSecondaryWindow()) return Promise.resolve()
+  return hostSettingsSync(on)
+}
+
+const hostSettingsSync = createHostSettingsSync((on: boolean) => reconcileHostSettings(on))
+
+async function reconcileHostSettings(on: boolean): Promise<any> {
+  try {
+    if (!on) {
+      app.hostBanner.set(false)
+      return await restoreHostSettings({ bridge: desktopBridge(), storage: hostStorage })
+    }
+    const result = await applyHostSettings({ bridge: desktopBridge(), storage: hostStorage })
+    const doc: any = typeof document === 'undefined' ? null : document
+    if (result.status === 'unsupported' && redesignOnScreen(doc) && !storageGet(BANNER_KEY, false)) app.hostBanner.set(true)
+    return result
+  } catch {
+    /* settings are a nicety; the override works either way */
+    return null
+  }
+}
+
+/** Review round 2 (P2): every window keeps its own queue, but the restore
+ *  record is shared (plugin storage = this origin's localStorage). When
+ *  another window changes that record, or the interface preference changes
+ *  (Hermes's sync fires `storage` for an adopted shared key, sync.ts
+ *  announce), a window that is off while the override is off everywhere
+ *  re-checks the live state, so an apply write that lands after every
+ *  window turned off is still undone. A window that is on never re-applies
+ *  from an event (no tug of war between windows). */
+export function onHostStorageEvent(key: string | null | undefined) {
+  if (isSecondaryWindow() || app.enabled.get()) return
+  if (key !== null && key !== undefined && key !== SHELL_KEY && key !== `hermes.plugin.${PLUGIN_ID}.${HOST_SETTINGS_KEY}`) return
+  if (storageGet('enabled', DEFAULT_ON) !== false) return
+  if (!hasHostRecord(hostStorage)) return
+  void hostSettingsSync(false)
+}
+
+let unwatchHostStorage: null | (() => void) = null
+
+function watchHostStorage() {
+  unwatchHostStorage?.()
+  unwatchHostStorage = null
+  const target: any = typeof window === 'undefined' ? null : window
+  if (!target?.addEventListener) return
+  const listener = (event: any) => onHostStorageEvent(event?.key)
+  target.addEventListener('storage', listener)
+  unwatchHostStorage = () => target.removeEventListener('storage', listener)
+}
+
+/** The banner's button: Settings → Appearance; it is not shown again. */
+export function openAppearanceSettings() {
+  dismissHostBanner()
+  try {
+    if (typeof host?.navigate === 'function') host.navigate(APPEARANCE_PATH)
+    else openSettings()
+  } catch {
+    /* best effort */
+  }
+}
+
+export function dismissHostBanner() {
+  storageSet(BANNER_KEY, true)
+  app.hostBanner.set(false)
 }
 
 /** Load the work-rows setting; on the first run, copy Bubble Mode's old
@@ -2129,9 +2211,17 @@ export function start(ctx: any) {
   const on = storageGet('enabled', DEFAULT_ON) !== false && !isSecondaryWindow()
   app.enabled.set(on)
   if (on) enable()
+  // First start (and every start while on): apply what is not applied yet.
+  if (on) void syncHostSettings(true)
+  // Off at start with something still recorded (a window closed mid-way):
+  // put the user's value back.
+  else if (!isSecondaryWindow() && hasHostRecord(hostStorage)) void syncHostSettings(false)
+  watchHostStorage()
 }
 
 export function stop() {
+  unwatchHostStorage?.()
+  unwatchHostStorage = null
   disable()
   stock?.dispose()
   stock = null

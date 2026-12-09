@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **Grokbot Override: Hermes's hidden features in Bot Mode (batch 43).** Tool rows Hermes flags as
+  possibly carrying hidden instructions get a red ⚠ with Hermes's reason, and the turn's **Worked for**
+  row a **⚠ N warnings** chip (live only; Hermes does not store the flag). Your bubbles render markdown
+  through the same safe renderer as the bot's. The override's actions are listed in Hermes's shortcuts
+  panel (⌘/). The profile panel gains three collapsed per-bot sections over the bot's own connection:
+  **Triggers** (webhook routes: list, create with stock's fields, on/off, delete, Copy URL, the signing
+  secret shown once; Turn on writes the config only, never restarts), **Permissions** (allowlist and deny
+  list in plain English with add, a Hermes dry-run preview, and remove) and **Memory** (what the bot keeps
+  about the work and about you, NEW marks, Keep / Edit / Forget, and the skills it learned with View /
+  Archive). Turning the override on switches Hermes's *Redesigned interface* off live and turning it off
+  restores what you had. X / YouTube cards are not possible from a plugin yet (PARITY B2).
+  Review round 1: a permission change is refused when the list changed since you looked (so a removal is never
+  undone), each section starts over when you switch bots (no viewer, confirm or webhook secret carries over),
+  a trigger name already in use is refused, quick on/off toggles always end with your interface setting back,
+  and Memory's NEW marks update on every look. Review round 2: toggling in several windows always ends with
+  your interface setting back (one shared record, cleared only after the restore lands), a Memory reload never
+  throws away an edit you have open (a memory that changed or was removed keeps your text, with Save as new or
+  Discard), and saving an edit no longer clears NEW on other entries. `grokbot-override/test/insight-*.test.mjs`.
+
 - **Auto-update survives GitHub's API limit.** The nightly check asked only the GitHub API, whose
   60 anonymous calls an hour are shared by every machine on one home IP, so a busy night meant a
   skipped update (seen on two Macs on 2026-12-08 and 12-09). When the API refuses, the updater now

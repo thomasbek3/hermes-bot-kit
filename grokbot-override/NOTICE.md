@@ -49,6 +49,11 @@ Bot Mode:
 | `hermes-bots/screen-connection.ts`, `screen-state.ts`, `screen-pane.tsx` | `src/core/screen.js`, `src/ui/Screen.tsx` |
 | `app/shell/hooks/use-statusbar-items.tsx`, `lib/statusbar.tsx` (context meter labels) | `src/core/usage.js` |
 | Behaviour notes and small helpers named in each file's header | `src/core/{activity,create-chat,history,media,mentions,outcomes,rewind,rooms,slack,slash,voice}.js` |
+| Batch 43: `apps/desktop/src/api/messaging.ts` (webhook request shapes), `app/webhooks/index.tsx` (create body, deliver / signature options), `i18n/en.ts` (their labels), `hermes_cli/web_routers/ops.py` (name and delivery rules) | `src/core/triggers.js` |
+| Batch 43: `approval/provenance.py` (label wording), `approval/floors.py`, `approval/gate.py`, `hermes_cli/approvals_test.py` (verdict names) | `src/core/permissions.js` |
+| Batch 43: `apps/desktop/src/api/skills.ts` (learning-node request shapes), `app/learning/archive-skill-confirm-dialog.tsx` (archive copy), `agent/learning_graph.py` (node / card shapes) | `src/core/memory.js` |
+| Batch 43: `approval/threat_patterns.py` (finding ids, reworded in plain English), `tui_gateway/contracts/events.py` (`ToolOutputRiskPayload`) | `src/core/outputRisk.js` |
+| Batch 43: `apps/desktop/src/store/shell-variant.ts` (the `agentShell` key and its values), `electron/ui-preferences.ts` (write payload) | `src/core/hostSettings.js` |
 | `contrib/runtime-loader.ts` (import-specifier rewriting), `sdk/runtime.ts` (namespace shims) — test only | `test/hermes-loader.mjs` (the one loader replica every `test/loader-*.test.mjs` uses) |
 
 Test fixtures in `test/fixtures/` copy event and payload shapes from Hermes's own tests (named in each

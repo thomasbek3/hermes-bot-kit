@@ -21,8 +21,10 @@ import {
   canToggleSidebar,
   createSection,
   deleteOwnSection,
+  dismissHostBanner,
   loadUserName,
   metaFor,
+  openAppearanceSettings,
   openSettings,
   renameOwnSection,
   selectBot,
@@ -258,6 +260,25 @@ function usePointerMode(ref: React.RefObject<HTMLDivElement | null>) {
   }, [ref])
 }
 
+/** Batch 43 item 0: shown once, only when this Hermes gives the plugin no
+ *  way to switch the redesigned interface off itself (core/hostSettings.js). */
+export function HostSettingsBanner() {
+  const show = useStore(app.hostBanner)
+  if (!show) return null
+  return (
+    <div className="gbo-source-retry gbo-host-banner" role="status">
+      <IconWarn />
+      <span>Grokbot looks right with Hermes’s classic interface: turn “Redesigned interface” off in Appearance.</span>
+      <button type="button" className="gbo-link-btn" onClick={openAppearanceSettings}>
+        Open Appearance
+      </button>
+      <button type="button" className="gbo-link-btn" onClick={dismissHostBanner}>
+        Dismiss
+      </button>
+    </div>
+  )
+}
+
 export function RosterPane() {
   useStore(app.roster)
   const query = useStore(app.query)
@@ -422,6 +443,7 @@ export function RosterPane() {
           </button>
         </div>
       ) : null}
+      <HostSettingsBanner />
       <OverlayScroll
         wrapClassName="gbo-roster-scroll"
         className="sidebar__scroll gbo-roster-list"

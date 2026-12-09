@@ -17,6 +17,7 @@ import { BACKGROUND_NOTICE_KINDS, backgroundNotice, toolLabel } from './history.
 import { approvalFromPayload, upsertApproval, cancelApprovals, settleApprovals } from './approvals.js'
 import { applyConnectionUpdate, inputRequestFrom, keepCardProgress } from './prompts.js'
 import { completeDetail, startDetail } from './tools.js'
+import { riskFromPayload } from './outputRisk.js'
 import { isSilenceReply } from './silence.js'
 import { END_KINDS, startsTurn } from './workTime.js'
 import { applySubagentEvent } from './turnWork.js'
@@ -272,6 +273,18 @@ export function applyEvent(state, event, now = Date.now()) {
           )
         }))
       }
+    }
+
+    case 'tool.output_risk': {
+      // A warning badge on that tool's row (core/outputRisk.js). Advisory
+      // only: nothing opens, nothing is blocked. Keyed by tool id, so a
+      // re-delivered frame changes nothing.
+      const id = String(payload.tool_id || '')
+      const risk = riskFromPayload(payload)
+      if (!id || !risk) return state
+      const owner = state.items.find(item => item.kind === 'tools' && item.tools.some(t => t.id === id))
+      if (!owner) return state
+      return { ...state, items: replaceItem(state.items, owner.id, item => ({ tools: item.tools.map(t => (t.id === id ? { ...t, risk } : t)) })) }
     }
 
     case 'status.update': {

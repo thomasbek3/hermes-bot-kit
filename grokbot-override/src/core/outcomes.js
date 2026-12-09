@@ -338,3 +338,49 @@ export function isSessionGoneError(error) {
 export function roomPostFailure(error) {
   return rpcErrorParts(error).data?.admitted === false ? 'refused' : 'uncertain'
 }
+
+// ── REST reads of the profile panel's per-bot sections (batch 43) ─────────
+// Read-only availability only: the verdict changes what a section SHOWS
+// (loading, "can't reach this bot", "manage in Hermes"), never what is
+// written or whether anything is sent again. Errors from the desktop REST
+// bridge are `Error("<status>: <body>")` (apps/desktop/electron/main.ts
+// hermes:api; electron/api-expected-404.ts keeps the `404: <body>` form).
+// A row whose route is not known is refused before any request with code
+// GBO_NO_ROUTE (ui/insightActions.ts scopeFor).
+
+/** The HTTP status a bridge error carries, or 0. */
+export function restStatus(error) {
+  const status = Number(error?.status ?? error?.statusCode)
+  if (Number.isInteger(status) && status >= 100) return status
+  const match = /^\s*(\d{3})\s*:/.exec(String(error?.message ?? error ?? ''))
+  return match ? Number(match[1]) : 0
+}
+
+/** The server's own words for a refusal (FastAPI `{"detail": …}`), else the
+ *  message without its status prefix. */
+export function restDetail(error) {
+  const raw = String(error?.message ?? error ?? '').replace(/^\s*\d{3}\s*:\s*/, '')
+  try {
+    const parsed = JSON.parse(raw)
+    if (typeof parsed?.detail === 'string' && parsed.detail.trim()) return parsed.detail.trim()
+    if (Array.isArray(parsed?.detail) && parsed.detail[0]?.msg) return String(parsed.detail[0].msg)
+  } catch {
+    /* not JSON */
+  }
+  return raw.trim() || 'Something went wrong'
+}
+
+/**
+ * What a failed read means for a section:
+ *   'no-route'    the bot's connection is not known (botRestScope refused)
+ *   'missing'     this bot's Hermes has no such API (404 on the route itself)
+ *   'refused'     the server answered and said no (other 4xx): show its detail
+ *   'unreachable' anything else: the connection is down or the server failed
+ */
+export function restErrorKind(error) {
+  if (error?.code === 'GBO_NO_ROUTE') return 'no-route'
+  const status = restStatus(error)
+  if (status === 404) return 'missing'
+  if (status >= 400 && status < 500 && status !== 408 && status !== 429) return 'refused'
+  return 'unreachable'
+}

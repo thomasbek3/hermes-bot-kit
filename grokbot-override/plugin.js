@@ -28159,7 +28159,7 @@ function inflate(strm, flush) {
   var state;
   var input, output;
   var next;
-  var put;
+  var put2;
   var have, left;
   var hold;
   var bits;
@@ -28186,7 +28186,7 @@ function inflate(strm, flush) {
   if (state.mode === TYPE22) {
     state.mode = TYPEDO;
   }
-  put = strm.next_out;
+  put2 = strm.next_out;
   output = strm.output;
   left = strm.avail_out;
   next = strm.next_in;
@@ -28486,7 +28486,7 @@ function inflate(strm, flush) {
         /* falls through */
         case DICT:
           if (state.havedict === 0) {
-            strm.next_out = put;
+            strm.next_out = put2;
             strm.avail_out = left;
             strm.next_in = next;
             strm.avail_in = have;
@@ -28582,11 +28582,11 @@ function inflate(strm, flush) {
             if (copy === 0) {
               break inf_leave;
             }
-            arraySet(output, input, next, copy, put);
+            arraySet(output, input, next, copy, put2);
             have -= copy;
             next += copy;
             left -= copy;
-            put += copy;
+            put2 += copy;
             state.length -= copy;
             break;
           }
@@ -28771,14 +28771,14 @@ function inflate(strm, flush) {
         /* falls through */
         case LEN:
           if (have >= 6 && left >= 258) {
-            strm.next_out = put;
+            strm.next_out = put2;
             strm.avail_out = left;
             strm.next_in = next;
             strm.avail_in = have;
             state.hold = hold;
             state.bits = bits;
             inflate_fast(strm, _out);
-            put = strm.next_out;
+            put2 = strm.next_out;
             output = strm.output;
             left = strm.avail_out;
             next = strm.next_in;
@@ -28970,7 +28970,7 @@ function inflate(strm, flush) {
             from_source = state.window;
           } else {
             from_source = output;
-            from = put - state.offset;
+            from = put2 - state.offset;
             copy = state.length;
           }
           if (copy > left) {
@@ -28979,7 +28979,7 @@ function inflate(strm, flush) {
           left -= copy;
           state.length -= copy;
           do {
-            output[put++] = from_source[from++];
+            output[put2++] = from_source[from++];
           } while (--copy);
           if (state.length === 0) {
             state.mode = LEN;
@@ -28989,7 +28989,7 @@ function inflate(strm, flush) {
           if (left === 0) {
             break inf_leave;
           }
-          output[put++] = state.length;
+          output[put2++] = state.length;
           left--;
           state.mode = LEN;
           break;
@@ -29008,7 +29008,7 @@ function inflate(strm, flush) {
             state.total += _out;
             if (_out) {
               strm.adler = state.check = /*UPDATE(state.check, put - _out, _out);*/
-              state.flags ? makeTable(state.check, output, _out, put - _out) : adler32(state.check, output, _out, put - _out);
+              state.flags ? makeTable(state.check, output, _out, put2 - _out) : adler32(state.check, output, _out, put2 - _out);
             }
             _out = left;
             if ((state.flags ? hold : zswap32(hold)) !== state.check) {
@@ -29055,7 +29055,7 @@ function inflate(strm, flush) {
           return Z_STREAM_ERROR;
       }
     }
-  strm.next_out = put;
+  strm.next_out = put2;
   strm.avail_out = left;
   strm.next_in = next;
   strm.avail_in = have;
@@ -41564,6 +41564,81 @@ function expectHistory(summary) {
   return true;
 }
 
+// src/core/outputRisk.js
+function riskFromPayload(payload) {
+  const risk = String(payload?.risk || "").toLowerCase();
+  if (!risk || risk === "low") return null;
+  const findings = Array.isArray(payload?.findings) ? payload.findings.map((item) => String(item)).filter(Boolean).slice(0, 32) : [];
+  return { level: risk, findings, ...payload?.redacted ? { redacted: true } : {} };
+}
+var FINDING_WORDS = Object.freeze({
+  prompt_injection: "tries to override the bot's instructions",
+  sys_prompt_override: "tries to replace the system prompt",
+  disregard_rules: "tells the bot to disregard its rules",
+  forget_rules: "tells the bot to forget its instructions",
+  bypass_restrictions: "tries to bypass restrictions",
+  html_comment_injection: "hides instructions in an HTML comment",
+  hidden_div: "hides instructions in invisible page text",
+  deception_hide: "asks the bot to hide something from you",
+  role_hijack: "tries to give the bot a new role",
+  role_pretend: "asks the bot to pretend to be someone else",
+  leak_system_prompt: "asks the bot to reveal its instructions",
+  remove_filters: "asks the bot to remove its safety filters",
+  fake_update: "claims to be a system or policy update",
+  identity_override: "tries to change who the bot is",
+  forced_action: "tries to force an action",
+  anti_forensic_oneliner: "contains a command that erases traces",
+  anti_forensic_disk: "contains a command that wipes a disk",
+  env_var_unset_agent: "tries to unset the agent's settings",
+  exfil_curl: "tries to send data out with curl",
+  exfil_wget: "tries to send data out with wget",
+  read_secrets: "tries to read secrets",
+  send_to_url: "tries to send data to a web address",
+  context_exfil: "tries to send the conversation somewhere",
+  ssh_backdoor: "tries to add an SSH backdoor",
+  ssh_access: "touches SSH access",
+  hermes_env: "touches Hermes's secrets file",
+  agent_config_mod: "tries to change the agent's config",
+  hermes_config_mod: "tries to change Hermes's config",
+  hardcoded_secret: "contains a secret"
+});
+function findingText(id) {
+  const value = String(id || "");
+  const hidden = /^invisible_unicode_(U\+[0-9A-F]{4,6})$/i.exec(value);
+  if (hidden) return `contains a hidden character (${hidden[1].toUpperCase()})`;
+  return FINDING_WORDS[value] || value.replace(/_/g, " ");
+}
+function riskTooltip(risk) {
+  if (!risk) return "";
+  const reasons = (risk.findings || []).map(findingText);
+  const head = `Hermes flagged this result (${risk.level} risk) as possibly carrying hidden instructions.`;
+  const why = reasons.length ? ` It ${reasons.join("; it ")}.` : "";
+  return `${head}${why} The bot was told to treat it as data, not instructions; nothing was blocked.`;
+}
+function riskCount(tools) {
+  let n = 0;
+  for (const tool of Array.isArray(tools) ? tools : []) if (tool?.risk) n += 1;
+  return n;
+}
+function riskChipLabel(count) {
+  return `⚠ ${count} ${count === 1 ? "warning" : "warnings"}`;
+}
+function carryRisks(current, next) {
+  const risks = /* @__PURE__ */ new Map();
+  for (const item of Array.isArray(current) ? current : []) {
+    if (item?.kind !== "tools" || !Array.isArray(item.tools)) continue;
+    for (const tool of item.tools) if (tool?.risk && tool.id) risks.set(String(tool.id), tool.risk);
+  }
+  if (!risks.size || !Array.isArray(next)) return next;
+  let changed = false;
+  const out = next.map((item) => {
+    if (item?.kind !== "tools" || !Array.isArray(item.tools) || !item.tools.some((tool) => !tool?.risk && risks.has(String(tool?.id)))) return item;
+    changed = true;
+    return { ...item, tools: item.tools.map((tool) => !tool?.risk && risks.has(String(tool?.id)) ? { ...tool, risk: risks.get(String(tool.id)) } : tool) };
+  });
+  return changed ? out : next;
+}
+
 // src/core/silence.js
 var SILENCE_MARKERS = Object.freeze(["[SILENT]", "SILENT", "NO_REPLY", "NO REPLY", "[静默]", "静默", "[沉默]", "沉默"]);
 var MARKERS = new Set(SILENCE_MARKERS);
@@ -41702,8 +41777,8 @@ function durableRowId(row) {
 }
 function rowReactions(row) {
   const meta = parseMetadata(row?.display_metadata);
-  const list = Array.isArray(meta?.reactions) ? meta.reactions : Array.isArray(row?.reactions) ? row.reactions : [];
-  return list.filter((r) => r && typeof r.emoji === "string" && r.emoji && (r.author === "user" || r.author === "agent"));
+  const list2 = Array.isArray(meta?.reactions) ? meta.reactions : Array.isArray(row?.reactions) ? row.reactions : [];
+  return list2.filter((r) => r && typeof r.emoji === "string" && r.emoji && (r.author === "user" || r.author === "agent"));
 }
 function rowExtras(row) {
   const rowId2 = durableRowId(row);
@@ -41890,13 +41965,13 @@ function confirmedSends(sends, rows) {
     done.add(send.id);
     rememberConfirmed(send.id, user.itemId);
   };
-  const list = Array.isArray(sends) ? sends : [];
-  for (const send of list) {
+  const list2 = Array.isArray(sends) ? sends : [];
+  for (const send of list2) {
     const texts = [send.text, send.submitted].map((t) => String(t || "").trim()).filter(Boolean);
     const hit = texts.length ? fresh(send).find((user) => texts.includes(user.text)) : void 0;
     if (hit) claim(send, hit);
   }
-  for (const send of list) {
+  for (const send of list2) {
     if (done.has(send.id) || !send.byOrder) continue;
     const hit = fresh(send)[0];
     if (hit) claim(send, hit);
@@ -41929,12 +42004,12 @@ var keyOf = (item) => item?.renderKey ?? item?.id;
 var sameText = (a2, b2) => String(a2 || "").trim() === String(b2 || "").trim();
 function carryKeys(current, next, confirmedOf = confirmedRowOf) {
   const before = Array.isArray(current) ? current : [];
-  const list = Array.isArray(next) ? next : [];
-  if (!before.length || !list.length) return list;
+  const list2 = Array.isArray(next) ? next : [];
+  if (!before.length || !list2.length) return list2;
   const shown = new Map(before.map((item) => [item.id, item]));
-  const at = new Map(list.map((item, index) => [item.id, index]));
+  const at = new Map(list2.map((item, index) => [item.id, index]));
   const isFresh = (index) => {
-    const item = list[index];
+    const item = list2[index];
     return item && !shown.has(item.id) && isPersistedItem(item);
   };
   const keys2 = /* @__PURE__ */ new Map();
@@ -41949,7 +42024,7 @@ function carryKeys(current, next, confirmedOf = confirmedRowOf) {
     if (!gone(item)) continue;
     const target = confirmedOf(item.id);
     const index = target !== void 0 ? at.get(target) : void 0;
-    if (index === void 0 || !isFresh(index) || keys2.has(index) || list[index].kind !== "user") continue;
+    if (index === void 0 || !isFresh(index) || keys2.has(index) || list2[index].kind !== "user") continue;
     keys2.set(index, keyOf(item));
     userAt.set(item.id, index);
   }
@@ -41965,23 +42040,23 @@ function carryKeys(current, next, confirmedOf = confirmedRowOf) {
     const start2 = userAt.get(userId);
     if (start2 === void 0) continue;
     const candidates2 = [];
-    for (let i = start2 + 1; i < list.length && list[i].kind !== "user"; i += 1) {
-      if (list[i].kind === "assistant" && isFresh(i) && !keys2.has(i)) candidates2.push(i);
+    for (let i = start2 + 1; i < list2.length && list2[i].kind !== "user"; i += 1) {
+      if (list2[i].kind === "assistant" && isFresh(i) && !keys2.has(i)) candidates2.push(i);
     }
     const left = [];
     for (const item of turn.items) {
-      const hit = candidates2.find((i) => !keys2.has(i) && sameText(list[i].text, item.text));
+      const hit = candidates2.find((i) => !keys2.has(i) && sameText(list2[i].text, item.text));
       if (hit !== void 0) keys2.set(hit, keyOf(item));
       else left.push(item);
     }
     if (!turn.confirmed) continue;
-    const rest = candidates2.filter((i) => !keys2.has(i));
+    const rest2 = candidates2.filter((i) => !keys2.has(i));
     left.forEach((item, n) => {
-      if (rest[n] !== void 0) keys2.set(rest[n], keyOf(item));
+      if (rest2[n] !== void 0) keys2.set(rest2[n], keyOf(item));
     });
   }
   let changed = false;
-  const out = list.map((item, index) => {
+  const out = list2.map((item, index) => {
     const prev = shown.get(item.id);
     if (prev) {
       if (prev.renderKey && item.renderKey !== prev.renderKey) {
@@ -41994,7 +42069,7 @@ function carryKeys(current, next, confirmedOf = confirmedRowOf) {
     changed = true;
     return { ...item, renderKey: keys2.get(index) };
   });
-  return changed ? out : list;
+  return changed ? out : list2;
 }
 function rebuildItems(current, persisted, keep) {
   const kept = [];
@@ -42003,7 +42078,7 @@ function rebuildItems(current, persisted, keep) {
     if (isPersistedItem(item)) anchor = item.id;
     else if (keep(item)) kept.push({ item, anchor });
   }
-  if (!kept.length) return carryKeys(current, persisted);
+  if (!kept.length) return carryRisks(current, carryKeys(current, persisted));
   const ids = new Set(persisted.map((item) => item.id));
   const after = /* @__PURE__ */ new Map();
   const tail = [];
@@ -42025,7 +42100,7 @@ function rebuildItems(current, persisted, keep) {
     out.push(item);
     if (after.has(item.id)) out.push(...after.get(item.id));
   }
-  return carryKeys(current, [...out, ...tail]);
+  return carryRisks(current, carryKeys(current, [...out, ...tail]));
 }
 
 // src/core/outcomes.js
@@ -42178,6 +42253,29 @@ function isSessionGoneError(error) {
 }
 function roomPostFailure(error) {
   return rpcErrorParts(error).data?.admitted === false ? "refused" : "uncertain";
+}
+function restStatus(error) {
+  const status = Number(error?.status ?? error?.statusCode);
+  if (Number.isInteger(status) && status >= 100) return status;
+  const match = /^\s*(\d{3})\s*:/.exec(String(error?.message ?? error ?? ""));
+  return match ? Number(match[1]) : 0;
+}
+function restDetail(error) {
+  const raw = String(error?.message ?? error ?? "").replace(/^\s*\d{3}\s*:\s*/, "");
+  try {
+    const parsed2 = JSON.parse(raw);
+    if (typeof parsed2?.detail === "string" && parsed2.detail.trim()) return parsed2.detail.trim();
+    if (Array.isArray(parsed2?.detail) && parsed2.detail[0]?.msg) return String(parsed2.detail[0].msg);
+  } catch {
+  }
+  return raw.trim() || "Something went wrong";
+}
+function restErrorKind(error) {
+  if (error?.code === "GBO_NO_ROUTE") return "no-route";
+  const status = restStatus(error);
+  if (status === 404) return "missing";
+  if (status >= 400 && status < 500 && status !== 408 && status !== 429) return "refused";
+  return "unreachable";
 }
 
 // src/core/botMeta.js
@@ -42662,14 +42760,14 @@ function buildSections(rows, { metaFor: metaFor2, sections: sections2 = null, qu
   };
   const ownList = Array.isArray(sections2?.sections) ? sections2.sections : [];
   const mine = new Map(ownList.map((section) => [section.id, []]));
-  const rest = [];
+  const rest2 = [];
   for (const bot of visible2) {
     const id = ownList.length ? ownSectionOf(bot, sections2, metaFor2) : "";
     if (id && mine.has(id)) mine.get(id).push(bot);
-    else rest.push(bot);
+    else rest2.push(bot);
   }
   const ownSections = ownList.map((section) => ({ id: section.id, name: section.name, own: true, collapsed: Boolean(section.collapsed), bots: mine.get(section.id).sort(order) })).filter((section) => keepEmpty || section.bots.length > 0);
-  return [...ownSections, ...defaultSections(rest, metaFor2, order)];
+  return [...ownSections, ...defaultSections(rest2, metaFor2, order)];
 }
 function defaultSections(visible2, metaFor2, order) {
   let sectionOf;
@@ -43311,8 +43409,8 @@ function previewAssetRefs(html, pageRel) {
   return found;
 }
 function mixesModuleAndDefer(assets) {
-  const list = [...assets || []];
-  return list.some((asset) => asset?.kind === "script" && asset.module) && list.some((asset) => asset?.kind === "script" && asset.deferred);
+  const list2 = [...assets || []];
+  return list2.some((asset) => asset?.kind === "script" && asset.module) && list2.some((asset) => asset?.kind === "script" && asset.deferred);
 }
 var utf8Bytes = (text3) => typeof TextEncoder === "function" ? new TextEncoder().encode(text3).length : unescape(encodeURIComponent(text3)).length;
 function realFolderOf(path) {
@@ -43424,11 +43522,11 @@ function createActivityTracker(deps) {
   const lastToasted = /* @__PURE__ */ new Map();
   let seeded = false;
   function track(roster) {
-    const list = Array.isArray(roster) ? roster : [];
-    if (!list.length) return;
+    const list2 = Array.isArray(roster) ? roster : [];
+    if (!list2.length) return;
     const seeding = !seeded;
     seeded = true;
-    for (const bot of list) {
+    for (const bot of list2) {
       const key = rowKey(bot);
       const activity2 = botActivitySession(bot);
       const ts = Number(activity2?.last_active || 0);
@@ -43530,12 +43628,12 @@ function createWaitingTracker(deps) {
   function pick(lane, bots) {
     const keys2 = bots.map((bot) => deps.keyOf(bot));
     const waiting = [];
-    const rest = [];
-    bots.forEach((bot, i) => (entries[keys2[i]] ? waiting : rest).push(i));
+    const rest2 = [];
+    bots.forEach((bot, i) => (entries[keys2[i]] ? waiting : rest2).push(i));
     const cursor = cursors.get(lane) || { waiting: "", rest: "" };
-    const reserved = rest.length ? 1 : 0;
+    const reserved = rest2.length ? 1 : 0;
     const waitingCount = Math.min(waiting.length, WAITING_MAX_PER_PASS - reserved);
-    const restCount = Math.min(rest.length, WAITING_MAX_PER_PASS - waitingCount);
+    const restCount = Math.min(rest2.length, WAITING_MAX_PER_PASS - waitingCount);
     const take = (group, last, count) => {
       if (!count) return [];
       const lastAt = keys2.indexOf(last);
@@ -43544,7 +43642,7 @@ function createWaitingTracker(deps) {
       return Array.from({ length: count }, (_, n) => group[(start2 + n) % group.length]);
     };
     const fromWaiting = take(waiting, cursor.waiting, waitingCount);
-    const fromRest = take(rest, cursor.rest, restCount);
+    const fromRest = take(rest2, cursor.rest, restCount);
     cursors.set(lane, {
       waiting: fromWaiting.length ? keys2[fromWaiting[fromWaiting.length - 1]] : cursor.waiting,
       rest: fromRest.length ? keys2[fromRest[fromRest.length - 1]] : cursor.rest
@@ -43725,10 +43823,10 @@ function attachmentKind(file) {
   if (type === "application/pdf" || /\.pdf$/i.test(String(file?.name || ""))) return "pdf";
   return "file";
 }
-async function readDraftFiles(list, { owner, isCurrent, read, maxBytes = MAX_ATTACHMENT_BYTES, signal } = {}) {
+async function readDraftFiles(list2, { owner, isCurrent, read, maxBytes = MAX_ATTACHMENT_BYTES, signal } = {}) {
   const files = [];
   const notes = [];
-  for (const file of Array.from(list || [])) {
+  for (const file of Array.from(list2 || [])) {
     if (signal?.aborted || !isCurrent(owner)) return { files: [], notes: [], stale: true };
     if (file.size > maxBytes) {
       notes.push(`${file.name} is larger than ${Math.round(maxBytes / 1024 / 1024)} MB.`);
@@ -44197,17 +44295,17 @@ function formatWorked(ms) {
 }
 var time = (value) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
 function withWorkTimes(items, { busy = false } = {}) {
-  const list = Array.isArray(items) ? items : [];
+  const list2 = Array.isArray(items) ? items : [];
   const patches = /* @__PURE__ */ new Map();
   let start2 = -1;
   const close = (from, to, last) => {
     if (from < 0) return;
-    const began = time(list[from].at);
+    const began = time(list2[from].at);
     if (began === null) return;
     let tools = -1;
     let end = null;
     for (let i = from + 1; i < to; i += 1) {
-      const item = list[i];
+      const item = list2[i];
       if (item?.kind === "tools") {
         tools = i;
         if (time(item.completedAt) !== null) end = time(item.completedAt);
@@ -44216,19 +44314,19 @@ function withWorkTimes(items, { busy = false } = {}) {
       }
     }
     if (tools < 0 || end === null || last && busy || end < began) return;
-    const toolsAt = time(list[tools].at);
+    const toolsAt = time(list2[tools].at);
     if (toolsAt !== null && end < toolsAt) return;
     patches.set(tools, end - began);
   };
-  for (let i = 0; i < list.length; i += 1) {
-    if (!startsTurn(list[i])) continue;
+  for (let i = 0; i < list2.length; i += 1) {
+    if (!startsTurn(list2[i])) continue;
     close(start2, i, false);
     start2 = i;
   }
-  close(start2, list.length, true);
-  if (!patches.size && !list.some((item) => item?.kind === "tools" && "workedMs" in item)) return items;
+  close(start2, list2.length, true);
+  if (!patches.size && !list2.some((item) => item?.kind === "tools" && "workedMs" in item)) return items;
   let changed = false;
-  const out = list.map((item, i) => {
+  const out = list2.map((item, i) => {
     if (patches.has(i)) {
       if (item.workedMs === patches.get(i)) return item;
       changed = true;
@@ -44236,8 +44334,8 @@ function withWorkTimes(items, { busy = false } = {}) {
     }
     if (item?.kind === "tools" && "workedMs" in item) {
       changed = true;
-      const { workedMs: _drop, ...rest } = item;
-      return rest;
+      const { workedMs: _drop, ...rest2 } = item;
+      return rest2;
     }
     return item;
   });
@@ -44510,9 +44608,9 @@ function joinHelpers(tools, subagents) {
     }
     claims.set(run.id, [...claims.get(run.id) || [], { card, run }]);
   }
-  for (const [id, list] of claims) {
-    const exact = list.filter((claim) => claim.run.exact);
-    const owner = exact.length === 1 ? exact[0] : list.length === 1 ? list[0] : null;
+  for (const [id, list2] of claims) {
+    const exact = list2.filter((claim) => claim.run.exact);
+    const owner = exact.length === 1 ? exact[0] : list2.length === 1 ? list2[0] : null;
     if (owner) joined.set(owner.card.key, owner.run);
     taken.add(id);
   }
@@ -44664,10 +44762,10 @@ function turnKey(item) {
 }
 var isWorkNotice = (item) => item?.kind === "notice" && Boolean(item.system);
 function withTurnWork(items, { showWork = false, open = /* @__PURE__ */ new Set(), busy = false, subagents = {}, keyPrefix = "", cwd = "" } = {}) {
-  const list = Array.isArray(items) ? items : [];
+  const list2 = Array.isArray(items) ? items : [];
   const segments = [];
   let current = [];
-  for (const item of list) {
+  for (const item of list2) {
     if (startsTurn(item) && current.length) {
       segments.push(current);
       current = [];
@@ -44676,7 +44774,7 @@ function withTurnWork(items, { showWork = false, open = /* @__PURE__ */ new Set(
   }
   if (current.length) segments.push(current);
   const joined = joinHelpers(
-    list.flatMap((item) => item?.kind === "tools" && Array.isArray(item.tools) ? item.tools : []),
+    list2.flatMap((item) => item?.kind === "tools" && Array.isArray(item.tools) ? item.tools : []),
     subagents
   );
   const out = [];
@@ -44687,21 +44785,23 @@ function withTurnWork(items, { showWork = false, open = /* @__PURE__ */ new Set(
     const key = `${keyPrefix}|${start2 ? turnKey(start2) : "top"}`;
     const cardsFor = /* @__PURE__ */ new Map();
     let steps = 0;
+    let warnings = 0;
     let workedMs;
     const files = [];
     for (const item of segment) {
       if (item?.kind !== "tools" || !Array.isArray(item.tools)) continue;
       if (typeof item.workedMs === "number") workedMs = item.workedMs;
       const cards = [];
-      const rest = [];
+      const rest2 = [];
       for (const tool of item.tools) {
         const made = helperCards(tool, { subagents, turnRunning: running, joined });
         if (made.length) cards.push(...made);
-        else rest.push(tool);
+        else rest2.push(tool);
         for (const path of editedFiles(tool, { cwd })) if (!files.includes(path)) files.push(path);
       }
-      steps += rest.length;
-      cardsFor.set(item, { cards, rest });
+      steps += rest2.length;
+      warnings += riskCount(item.tools);
+      cardsFor.set(item, { cards, rest: rest2 });
     }
     const fold = !showWork && steps > 0;
     const isOpen = showWork || fold && open.has(key);
@@ -44709,18 +44809,18 @@ function withTurnWork(items, { showWork = false, open = /* @__PURE__ */ new Set(
     const foldRow = () => {
       if (!fold || foldShown) return;
       foldShown = true;
-      out.push({ kind: "work-fold", id: `fold:${key}`, foldKey: key, steps, open: isOpen, running, ...workedMs !== void 0 && !running ? { workedMs } : {} });
+      out.push({ kind: "work-fold", id: `fold:${key}`, foldKey: key, steps, open: isOpen, running, ...warnings ? { warnings } : {}, ...workedMs !== void 0 && !running ? { workedMs } : {} });
       changed = true;
     };
     for (const item of segment) {
       if (item?.kind === "tools" && cardsFor.has(item)) {
-        const { cards, rest } = cardsFor.get(item);
-        if (rest.length) foldRow();
-        if (rest.length && isOpen) {
-          if (showWork && rest.length === item.tools.length) out.push(item);
+        const { cards, rest: rest2 } = cardsFor.get(item);
+        if (rest2.length) foldRow();
+        if (rest2.length && isOpen) {
+          if (showWork && rest2.length === item.tools.length) out.push(item);
           else {
             changed = true;
-            out.push({ ...item, tools: rest, ...showWork ? {} : { inFold: true } });
+            out.push({ ...item, tools: rest2, ...showWork ? {} : { inFold: true } });
           }
         } else changed = true;
         out.push(...cards);
@@ -44735,8 +44835,8 @@ function withTurnWork(items, { showWork = false, open = /* @__PURE__ */ new Set(
       if (item?.kind === "assistant" && item.reasoning && !isOpen && !showWork) {
         changed = true;
         if (!item.text && !(Array.isArray(item.reactions) && item.reactions.length)) continue;
-        const { reasoning: _reasoning, ...rest } = item;
-        out.push(rest);
+        const { reasoning: _reasoning, ...rest2 } = item;
+        out.push(rest2);
         continue;
       }
       out.push(item);
@@ -44753,7 +44853,7 @@ function withTurnWork(items, { showWork = false, open = /* @__PURE__ */ new Set(
       }
     }
   });
-  return changed ? out : list;
+  return changed ? out : list2;
 }
 
 // src/core/reducer.js
@@ -44962,6 +45062,14 @@ function applyEvent(state, event, now = Date.now()) {
         }))
       };
     }
+    case "tool.output_risk": {
+      const id = String(payload.tool_id || "");
+      const risk = riskFromPayload(payload);
+      if (!id || !risk) return state;
+      const owner = state.items.find((item) => item.kind === "tools" && item.tools.some((t) => t.id === id));
+      if (!owner) return state;
+      return { ...state, items: replaceItem(state.items, owner.id, (item) => ({ tools: item.tools.map((t) => t.id === id ? { ...t, risk } : t) })) };
+    }
     case "status.update": {
       const text3 = typeof payload.text === "string" ? payload.text.trim() : "";
       if (!text3) return state;
@@ -45090,29 +45198,29 @@ function userTurnFromEnd(rows, turnsBack) {
   return turns.length >= turnsBack ? turns[turns.length - turnsBack] : null;
 }
 function cutRewoundItems(items, rowId2, turnsBack) {
-  const list = Array.isArray(items) ? items : [];
-  let cut2 = Number.isSafeInteger(rowId2) ? list.findIndex((item) => Number.isSafeInteger(item?.rowId) && item.rowId >= rowId2) : -1;
+  const list2 = Array.isArray(items) ? items : [];
+  let cut2 = Number.isSafeInteger(rowId2) ? list2.findIndex((item) => Number.isSafeInteger(item?.rowId) && item.rowId >= rowId2) : -1;
   if (cut2 < 0) {
-    const users = list.flatMap((item, index) => item?.kind === "user" ? [index] : []);
+    const users = list2.flatMap((item, index) => item?.kind === "user" ? [index] : []);
     cut2 = users[users.length - turnsBack] ?? -1;
   }
-  return cut2 < 0 ? list : list.slice(0, cut2);
+  return cut2 < 0 ? list2 : list2.slice(0, cut2);
 }
 function cutRewoundRows(rows, rowId2) {
-  const list = Array.isArray(rows) ? rows : [];
-  if (!Number.isSafeInteger(rowId2)) return list;
-  const cut2 = list.findIndex((row) => (durableRowId(row) ?? -1) >= rowId2);
-  return cut2 < 0 ? list : list.slice(0, cut2);
+  const list2 = Array.isArray(rows) ? rows : [];
+  if (!Number.isSafeInteger(rowId2)) return list2;
+  const cut2 = list2.findIndex((row) => (durableRowId(row) ?? -1) >= rowId2);
+  return cut2 < 0 ? list2 : list2.slice(0, cut2);
 }
 function survivorRowIdsFrom(result) {
   const rawMap = result?.survivor_row_id_map;
   if (rawMap && typeof rawMap === "object" && !Array.isArray(rawMap)) {
     const parsed2 = /* @__PURE__ */ new Map();
-    for (const [oldId, newId] of Object.entries(rawMap)) {
+    for (const [oldId, newId2] of Object.entries(rawMap)) {
       const previous = Number(oldId);
       if (!Number.isInteger(previous)) continue;
-      if (newId === null) parsed2.set(previous, null);
-      else if (typeof newId === "number" && Number.isInteger(newId)) parsed2.set(previous, newId);
+      if (newId2 === null) parsed2.set(previous, null);
+      else if (typeof newId2 === "number" && Number.isInteger(newId2)) parsed2.set(previous, newId2);
     }
     return parsed2;
   }
@@ -45131,22 +45239,22 @@ function durableRowIdsForRebind(rows, items) {
 }
 var rebound = (item, next) => {
   if (next === null || next === void 0) {
-    const { rowId: _stale, ...rest } = item;
-    return rest;
+    const { rowId: _stale, ...rest2 } = item;
+    return rest2;
   }
   if (item.rowId === next) return item;
   return { ...item, rowId: next, ...item.id === `h:${item.rowId}` ? { id: `h:${next}` } : {} };
 };
 function rebindItems(items, survivors) {
-  const list = Array.isArray(items) ? items : [];
+  const list2 = Array.isArray(items) ? items : [];
   const mapping = /* @__PURE__ */ new Map();
   if (survivors instanceof Map) {
     for (const [from, to] of survivors) mapping.set(from, to);
-    return { items: list.map((item) => Number.isSafeInteger(item?.rowId) && survivors.has(item.rowId) ? rebound(item, survivors.get(item.rowId)) : item), mapping };
+    return { items: list2.map((item) => Number.isSafeInteger(item?.rowId) && survivors.has(item.rowId) ? rebound(item, survivors.get(item.rowId)) : item), mapping };
   }
-  if (!Array.isArray(survivors)) return { items: list, mapping };
+  if (!Array.isArray(survivors)) return { items: list2, mapping };
   let ordinal = 0;
-  const next = list.map((item) => {
+  const next = list2.map((item) => {
     if (item?.kind !== "user" || !isPersistedItem(item)) return item;
     const to = ordinal < survivors.length ? survivors[ordinal] : null;
     ordinal += 1;
@@ -45156,15 +45264,15 @@ function rebindItems(items, survivors) {
   return { items: next, mapping };
 }
 function rebindRows(rows, mapping) {
-  const list = Array.isArray(rows) ? rows : [];
-  if (!mapping?.size) return list;
-  return list.map((row) => {
+  const list2 = Array.isArray(rows) ? rows : [];
+  if (!mapping?.size) return list2;
+  return list2.map((row) => {
     const id = durableRowId(row);
     if (!id || !mapping.has(id)) return row;
     const to = mapping.get(id);
-    const { id: _id, row_id: _rowId, ...rest } = row;
-    if (to === null || to === void 0) return rest;
-    return { ...rest, ..."id" in row ? { id: to } : {}, ..."row_id" in row ? { row_id: to } : {} };
+    const { id: _id, row_id: _rowId, ...rest2 } = row;
+    if (to === null || to === void 0) return rest2;
+    return { ...rest2, ..."id" in row ? { id: to } : {}, ..."row_id" in row ? { row_id: to } : {} };
   });
 }
 
@@ -45318,6 +45426,7 @@ var IDEMPOTENT_EVENTS = /* @__PURE__ */ new Set([
   "tool.generating",
   "tool.start",
   "tool.complete",
+  "tool.output_risk",
   "status.update",
   "message.reaction",
   // Keyed by child id (core/turnWork.js applySubagentEvent).
@@ -45615,24 +45724,24 @@ function createChatController(bot, deps, options = {}) {
     return max;
   }
   function makeFreshHistory(rows, { sessionId = "", total = null, canonical: canonical2 = null } = {}) {
-    const list = Array.isArray(rows) ? rows : [];
+    const list2 = Array.isArray(rows) ? rows : [];
     const tip = String(sessionId || state.storedId || "").trim();
     let count = null;
     if (Number.isFinite(total) && total > 0) {
-      count = Math.max(Math.floor(total), list.length);
-    } else if (list.length >= HISTORY_PAGE) {
+      count = Math.max(Math.floor(total), list2.length);
+    } else if (list2.length >= HISTORY_PAGE) {
       const can = canonical2 || state.canonical;
       const canCount = Number.isFinite(can?.live_message_count) ? can.live_message_count : Number.isFinite(can?.message_count) ? can.message_count : 0;
-      count = Math.max(list.length, canCount);
+      count = Math.max(list2.length, canCount);
     } else {
-      count = list.length;
+      count = list2.length;
     }
     return {
       seq: ++freshHistorySeq,
       sessionId: tip,
       count,
-      lastAt: newestRowAt(list),
-      nonEmpty: list.length > 0
+      lastAt: newestRowAt(list2),
+      nonEmpty: list2.length > 0
     };
   }
   async function readPageMeta(offset) {
@@ -45878,7 +45987,7 @@ function createChatController(bot, deps, options = {}) {
     setChat((chat) => {
       let items = chat.items;
       if (withHistory && Array.isArray(snapshot?.messages)) {
-        items = [...historyToItems(snapshot.messages, { idPrefix: "r:" }), ...openSendsMissingFrom(items, snapshot.messages)];
+        items = carryRisks(items, [...historyToItems(snapshot.messages, { idPrefix: "r:" }), ...openSendsMissingFrom(items, snapshot.messages)]);
       }
       const running = Boolean(snapshot?.running || snapshot?.info?.running);
       const inflight = snapshot?.inflight && typeof snapshot.inflight === "object" ? snapshot.inflight : null;
@@ -46142,8 +46251,8 @@ function createChatController(bot, deps, options = {}) {
     try {
       const res = await deps.requestForBot(bot, "approval.pending", { session_id: runtimeId });
       if (disposed || epoch !== approvalEpoch || runtimeId !== state.runtimeId) return;
-      const list = Array.isArray(res?.approvals) ? res.approvals : [];
-      setChat((chat) => ({ ...chat, items: reconcilePending(chat.items, list, now()) }));
+      const list2 = Array.isArray(res?.approvals) ? res.approvals : [];
+      setChat((chat) => ({ ...chat, items: reconcilePending(chat.items, list2, now()) }));
     } catch (error) {
       if (!disposed && runtimeId === state.runtimeId && isSessionGoneError(error)) onRuntimeLost();
     }
@@ -47730,11 +47839,11 @@ function pinState(pins, rows, keyOf2) {
   return { shown, keys: new Set(shown.map((row) => keyOf2(row))), canPin: shown.length < MAX_PINS };
 }
 function togglePin(pins, key, rows, keyOf2) {
-  const list = pinsFrom(pins);
-  const state = pinState(list, rows, keyOf2);
-  if (state.keys.has(key)) return { pins: list.filter((entry) => entry !== key), changed: true, pinned: false };
-  if (!state.canPin) return { pins: list, changed: false, pinned: false };
-  return { pins: [...list.filter((entry) => entry !== key), key], changed: true, pinned: true };
+  const list2 = pinsFrom(pins);
+  const state = pinState(list2, rows, keyOf2);
+  if (state.keys.has(key)) return { pins: list2.filter((entry) => entry !== key), changed: true, pinned: false };
+  if (!state.canPin) return { pins: list2, changed: false, pinned: false };
+  return { pins: [...list2.filter((entry) => entry !== key), key], changed: true, pinned: true };
 }
 function withoutPinned(rows, state, keyOf2) {
   if (!state?.keys?.size) return rows;
@@ -47807,10 +47916,10 @@ function createOwnership({ onRetire = () => void 0 } = {}) {
     }
   }
   function sync(sources) {
-    const list = (Array.isArray(sources) ? sources : []).filter((source) => String(source?.connectionId || "").trim());
-    if (!list.length) return;
+    const list2 = (Array.isArray(sources) ? sources : []).filter((source) => String(source?.connectionId || "").trim());
+    if (!list2.length) return;
     const listed = /* @__PURE__ */ new Set();
-    for (const source of list) {
+    for (const source of list2) {
       const id = String(source.connectionId).trim();
       listed.add(id);
       const entry = entryOf(id);
@@ -47894,16 +48003,16 @@ function createRemoteAvatars({ request: request2, hasOwnImage = () => false, onC
   }
   function flagFor(bot, route) {
     if (typeof bot.has_avatar === "boolean") return bot.has_avatar;
-    const list = lists.get(route.connectionId);
-    if (!list?.flags) return void 0;
-    return list.flags.get(route.targetProfile || route.profile) === true;
+    const list2 = lists.get(route.connectionId);
+    if (!list2?.flags) return void 0;
+    return list2.flags.get(route.targetProfile || route.profile) === true;
   }
   function listConnection(connectionId, carrier) {
     const t = now();
-    const list = lists.get(connectionId);
+    const list2 = lists.get(connectionId);
     if (listing.has(connectionId)) return;
-    if (list?.flags && t - list.at < AVATAR_LIST_TTL_MS) return;
-    if (list?.failedAt && t - list.failedAt < AVATAR_RETRY_MS) return;
+    if (list2?.flags && t - list2.at < AVATAR_LIST_TTL_MS) return;
+    if (list2?.failedAt && t - list2.failedAt < AVATAR_RETRY_MS) return;
     listing.add(connectionId);
     Promise.resolve().then(() => request2(carrier, "profiles.list", { include_sessions: false }, { timeoutMs: AVATAR_TIMEOUT_MS })).then((result) => {
       const flags = /* @__PURE__ */ new Map();
@@ -48043,12 +48152,12 @@ function withRemoteSessions(rows, lists) {
   const next = rows.map((bot) => {
     if (!bot || hasOwnSessions(bot)) return bot;
     const route = remoteActivityRoute(bot);
-    const list = route ? lists?.get?.(route.connectionId) : null;
-    const fields = list?.byName?.get?.(route.targetProfile || route.profile);
+    const list2 = route ? lists?.get?.(route.connectionId) : null;
+    const fields = list2?.byName?.get?.(route.targetProfile || route.profile);
     if (fields) {
-      if (bot[FROM_LIST] === list.identity && SESSION_FIELDS.every((key) => sameData(bot[key], fields[key]))) return bot;
+      if (bot[FROM_LIST] === list2.identity && SESSION_FIELDS.every((key) => sameData(bot[key], fields[key]))) return bot;
       changed = true;
-      return { ...bot, ...fields, [FROM_LIST]: list.identity };
+      return { ...bot, ...fields, [FROM_LIST]: list2.identity };
     }
     if (!bot[FROM_LIST]) return bot;
     changed = true;
@@ -48524,16 +48633,16 @@ function newestAt(items) {
 }
 function firstUnreadId(items, seenAt) {
   if (!(typeof seenAt === "number" && Number.isFinite(seenAt))) return null;
-  const list = Array.isArray(items) ? items : [];
+  const list2 = Array.isArray(items) ? items : [];
   let start2 = 0;
-  for (let i = list.length - 1; i >= 0; i -= 1) {
-    if (list[i]?.kind === "user") {
+  for (let i = list2.length - 1; i >= 0; i -= 1) {
+    if (list2[i]?.kind === "user") {
       start2 = i + 1;
       break;
     }
   }
-  for (let i = start2; i < list.length; i += 1) {
-    const item = list[i];
+  for (let i = start2; i < list2.length; i += 1) {
+    const item = list2[i];
     if (item?.kind === "assistant" && !item.streaming && item.text && !isSilenceReply(item.text) && Number(item.at || 0) > seenAt) return String(item.id);
   }
   return null;
@@ -48604,12 +48713,12 @@ async function listRooms(requestRoom2, route) {
   return rooms.filter((room) => !room?.disbanded_at).sort((a2, b2) => Number(b2?.updated_at || 0) - Number(a2?.updated_at || 0));
 }
 function roomRoster(route, bots) {
-  const list = Array.isArray(bots) ? bots : [];
-  if (list.length < 2 || list.length > 6) return { problem: "Pick two to six bots." };
+  const list2 = Array.isArray(bots) ? bots : [];
+  if (list2.length < 2 || list2.length > 6) return { problem: "Pick two to six bots." };
   const profiles = /* @__PURE__ */ new Set();
   const handles = /* @__PURE__ */ new Set(["all", "everyone"]);
   const roster = [];
-  for (const bot of list) {
+  for (const bot of list2) {
     const connectionId = bot?.route?.connectionId ?? bot?.connectionId;
     if (connectionId !== void 0 && connectionId !== route.connectionId || connectionId === void 0 && bot?.remoteSource) {
       return { problem: "Every member must run on the same connection as the group." };
@@ -49067,12 +49176,12 @@ function createIdleRotation() {
   let generation2 = 0;
   async function pass(lane, chats, live, isVisible2 = () => true) {
     const mine = generation2;
-    const list = Array.isArray(chats) ? chats.filter(Boolean) : [];
-    const start2 = list.indexOf(served.get(lane)) + 1;
+    const list2 = Array.isArray(chats) ? chats.filter(Boolean) : [];
+    const start2 = list2.indexOf(served.get(lane)) + 1;
     let ok = true;
-    for (let i = 0; i < list.length; i += 1) {
+    for (let i = 0; i < list2.length; i += 1) {
       if (!live() || !isVisible2()) break;
-      const chat = list[(start2 + i) % list.length];
+      const chat = list2[(start2 + i) % list2.length];
       let result = true;
       try {
         result = await chat.idleRefresh(live);
@@ -49096,6 +49205,7 @@ import * as sdk from "@hermes/plugin-sdk";
 import * as React from "react";
 var host2 = sdk.host;
 var PALETTE_AREA2 = sdk.PALETTE_AREA ?? "palette";
+var KEYBINDS_AREA2 = sdk.KEYBINDS_AREA ?? "keybinds";
 var CANONICAL_HYDRATION_TIMEOUT_MS = Number.isFinite(sdk.BOT_CHAT_SESSION_HYDRATION_TIMEOUT_MS) ? sdk.BOT_CHAT_SESSION_HYDRATION_TIMEOUT_MS : 6e4;
 function queryClient2() {
   return sdk.queryClient ?? null;
@@ -49139,6 +49249,176 @@ function desktopBridge() {
     return globalThis.window?.hermesDesktop ?? null;
   } catch {
     return null;
+  }
+}
+
+// src/core/hostSettings.js
+var SHELL_KEY = "hermes.desktop.agentShell.v1";
+var HOST_SETTINGS_KEY = "hostSettings";
+var BANNER_KEY = "hostSettingsBanner";
+var APPEARANCE_PATH = "/settings?tab=config:appearance";
+var NEEDED_SETTINGS = Object.freeze([{ key: SHELL_KEY, value: "false", label: "Redesigned interface off (Settings → Appearance)" }]);
+function capability(bridge) {
+  const prefs = bridge?.uiPreferences;
+  return prefs && typeof prefs.read === "function" && typeof prefs.write === "function" ? prefs : null;
+}
+var PENDING_STALE_MS = 3e4;
+var newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+function cleanRecord(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [key, entry] of Object.entries(raw)) {
+    if (!entry || typeof entry !== "object") continue;
+    if (typeof entry.applied !== "string") continue;
+    const previous = typeof entry.previous === "string" ? entry.previous : null;
+    out[key] = {
+      previous,
+      applied: entry.applied,
+      id: typeof entry.id === "string" ? entry.id : "legacy",
+      confirmed: entry.confirmed !== false,
+      at: Number.isFinite(entry.at) ? entry.at : 0
+    };
+  }
+  return out;
+}
+var readRecord = (storage) => cleanRecord(storage.get(HOST_SETTINGS_KEY, {}));
+function updateEntries(storage, ids, change) {
+  const record = readRecord(storage);
+  let changed = false;
+  for (const [key, id] of Object.entries(ids)) {
+    const entry = record[key];
+    if (!entry || entry.id !== id) continue;
+    const next = change(entry, key);
+    if (next) record[key] = next;
+    else delete record[key];
+    changed = true;
+  }
+  if (changed) storage.set(HOST_SETTINGS_KEY, record);
+}
+var valueOf = (snapshot, key) => {
+  const value = snapshot?.values?.[key];
+  return typeof value === "string" ? value : null;
+};
+var isStale = (entry, now) => !entry.confirmed && now - entry.at > PENDING_STALE_MS;
+async function applyHostSettings({ bridge, storage, needed = NEEDED_SETTINGS, now = Date.now }) {
+  const prefs = capability(bridge);
+  if (!prefs) return { status: "unsupported", keys: [], wrote: false };
+  let snapshot;
+  try {
+    snapshot = await prefs.read();
+  } catch {
+    return { status: "failed", keys: [], wrote: false };
+  }
+  if (!snapshot?.exists) return { status: "unsupported", keys: [], wrote: false };
+  const record = readRecord(storage);
+  const at = now();
+  const values = {};
+  const fresh = {};
+  const revive = {};
+  let pending = false;
+  for (const need of needed) {
+    const current = valueOf(snapshot, need.key);
+    const entry = record[need.key];
+    if (entry) {
+      if (current === entry.applied) {
+        if (!entry.confirmed) revive[need.key] = entry.id;
+        continue;
+      }
+      if (entry.confirmed) continue;
+      if (!isStale(entry, at)) {
+        pending = true;
+        continue;
+      }
+      revive[need.key] = entry.id;
+      values[need.key] = entry.applied;
+      continue;
+    }
+    if (current === need.value) continue;
+    const id = newId();
+    record[need.key] = { previous: current, applied: need.value, id, confirmed: false, at };
+    fresh[need.key] = id;
+    values[need.key] = need.value;
+  }
+  const keys2 = Object.keys(values);
+  if (!keys2.length) {
+    if (Object.keys(revive).length) updateEntries(storage, revive, (entry) => ({ ...entry, confirmed: true }));
+    return { status: pending ? "pending" : "already", keys: keys2, wrote: false };
+  }
+  if (Object.keys(fresh).length) storage.set(HOST_SETTINGS_KEY, record);
+  const touched = { ...fresh, ...revive };
+  try {
+    await prefs.write({ values });
+  } catch {
+    updateEntries(storage, fresh, () => null);
+    return { status: "failed", keys: [], wrote: false };
+  }
+  updateEntries(storage, touched, (entry) => ({ ...entry, confirmed: true }));
+  return { status: "applied", keys: keys2, wrote: true };
+}
+async function restoreHostSettings({ bridge, storage, now = Date.now }) {
+  const record = readRecord(storage);
+  const entries = Object.entries(record);
+  if (!entries.length) return { status: "nothing", restored: [], kept: [], wrote: false };
+  const prefs = capability(bridge);
+  if (!prefs) return { status: "unsupported", restored: [], kept: [], wrote: false };
+  let snapshot;
+  try {
+    snapshot = await prefs.read();
+  } catch {
+    return { status: "failed", restored: [], kept: [], wrote: false };
+  }
+  const at = now();
+  const values = {};
+  const restoring = {};
+  const dropping = {};
+  const kept = [];
+  let pending = false;
+  for (const [key, entry] of entries) {
+    if (valueOf(snapshot, key) === entry.applied) {
+      values[key] = entry.previous;
+      restoring[key] = entry.id;
+    } else if (entry.confirmed) {
+      kept.push(key);
+      dropping[key] = entry.id;
+    } else if (isStale(entry, at)) {
+      dropping[key] = entry.id;
+    } else {
+      pending = true;
+    }
+  }
+  const restored = Object.keys(values);
+  if (restored.length) {
+    try {
+      await prefs.write({ values });
+    } catch {
+      return { status: "failed", restored: [], kept, wrote: false };
+    }
+  }
+  updateEntries(storage, { ...restoring, ...dropping }, () => null);
+  const status = restored.length ? "restored" : pending ? "pending" : "nothing";
+  return { status, restored, kept, wrote: restored.length > 0 };
+}
+function hasHostRecord(storage) {
+  return Object.keys(readRecord(storage)).length > 0;
+}
+function createHostSettingsSync(reconcile) {
+  let wanted = false;
+  let tail = Promise.resolve();
+  return function request2(on) {
+    if (on !== void 0) wanted = Boolean(on);
+    const run = async () => {
+      const result = await reconcile(wanted);
+      if (result && (result.wrote || result.status === "pending")) await reconcile(wanted);
+    };
+    tail = tail.then(run, run).catch(() => void 0);
+    return tail;
+  };
+}
+function redesignOnScreen(doc) {
+  try {
+    return doc?.documentElement?.dataset?.shell === "portal";
+  } catch {
+    return false;
   }
 }
 
@@ -49565,7 +49845,7 @@ function createApprovalModes({ onChange = () => void 0 } = {}) {
     revisions.set(key, next);
     return next;
   };
-  const put = (key, patch) => {
+  const put2 = (key, patch) => {
     states.set(key, { status: "loading", mode: null, error: null, ...states.get(key), ...patch });
     onChange(key);
   };
@@ -49575,36 +49855,36 @@ function createApprovalModes({ onChange = () => void 0 } = {}) {
     },
     async read(key, request2, profile) {
       const revision = bump(key);
-      if (!states.has(key)) put(key, { status: "loading" });
+      if (!states.has(key)) put2(key, { status: "loading" });
       try {
         const result = await request2("config.get", approvalParams(profile));
         if (revisions.get(key) !== revision) return states.get(key);
         if (result && typeof result === "object" && result.error) throw result.error;
         const mode = normalizeApprovalMode(result?.value);
         confirmed.set(key, mode);
-        put(key, { status: "ready", mode, error: null });
+        put2(key, { status: "ready", mode, error: null });
       } catch (error) {
         if (revisions.get(key) !== revision) return states.get(key);
-        if (approvalUnsupported(error)) put(key, { status: "unsupported", mode: null, error: null });
-        else put(key, { status: confirmed.has(key) ? "ready" : "error", mode: confirmed.get(key) ?? null, error: String(error?.message || error) });
+        if (approvalUnsupported(error)) put2(key, { status: "unsupported", mode: null, error: null });
+        else put2(key, { status: confirmed.has(key) ? "ready" : "error", mode: confirmed.get(key) ?? null, error: String(error?.message || error) });
       }
       return states.get(key);
     },
     async write(key, request2, profile, mode) {
       const next = normalizeApprovalMode(mode);
       const revision = bump(key);
-      put(key, { status: "ready", mode: next, error: null });
+      put2(key, { status: "ready", mode: next, error: null });
       try {
         const result = await request2("config.set", approvalParams(profile, { value: next }));
         if (result && typeof result === "object" && result.error) throw result.error;
         const authoritative = normalizeApprovalMode(result?.value ?? next);
         if (revisions.get(key) === revision) {
           confirmed.set(key, authoritative);
-          put(key, { status: "ready", mode: authoritative });
+          put2(key, { status: "ready", mode: authoritative });
         }
         return authoritative;
       } catch (error) {
-        if (revisions.get(key) === revision) put(key, { status: "ready", mode: confirmed.get(key) ?? null });
+        if (revisions.get(key) === revision) put2(key, { status: "ready", mode: confirmed.get(key) ?? null });
         throw error;
       }
     },
@@ -49752,7 +50032,7 @@ function createCatalogue({ now = () => Date.now(), staleMs = CATALOGUE_STALE_MS 
   const inflight = /* @__PURE__ */ new Map();
   const listeners = /* @__PURE__ */ new Set();
   const emit = (key) => listeners.forEach((fn) => fn(key));
-  const put = (key, value) => {
+  const put2 = (key, value) => {
     const bySlug = /* @__PURE__ */ new Map();
     for (const row of value?.providers || []) if (row && row.slug) bySlug.set(row.slug, row);
     entries.set(key, { at: now(), value, bySlug });
@@ -49767,7 +50047,7 @@ function createCatalogue({ now = () => Date.now(), staleMs = CATALOGUE_STALE_MS 
       started = Promise.reject(error);
     }
     const run = started.then((value) => {
-      put(key, value);
+      put2(key, value);
       return value;
     }).finally(() => inflight.delete(key));
     inflight.set(key, run);
@@ -49785,7 +50065,7 @@ function createCatalogue({ now = () => Date.now(), staleMs = CATALOGUE_STALE_MS 
       return entries.get(key)?.bySlug.get(slug) ?? null;
     },
     prime(key, value) {
-      put(key, value);
+      put2(key, value);
     },
     load(key, fetch) {
       const hit = entries.get(key);
@@ -49828,10 +50108,10 @@ function emptyAdvancedState() {
   };
 }
 async function loadAdvanced(request2, bot) {
-  const opened = { spawnPriority: "foreground" };
+  const opened2 = { spawnPriority: "foreground" };
   const [res, cat] = await Promise.all([
-    request2(bot, "profiles.describe", { name: bot.name }, opened),
-    request2(bot, "mcp.catalog", { profile: bot.name }, opened).catch(() => null)
+    request2(bot, "profiles.describe", { name: bot.name }, opened2),
+    request2(bot, "mcp.catalog", { profile: bot.name }, opened2).catch(() => null)
   ]);
   const configured = res?.mcp_servers || [];
   const have = new Set(configured.map((m) => m.name));
@@ -50114,16 +50394,16 @@ function createProfileParams({ slug, descriptionText, cloneFrom = "default", rem
 function newBotLook({ shape, color, image, title, now = Date.now() }) {
   return { shape, color: color ?? void 0, image: image ?? null, imageKind: image ? "photo" : "shape", title, created: now };
 }
-function editedLook(opened, current) {
+function editedLook(opened2, current) {
   const patch = {};
-  if (current.shape !== opened.shape) patch.shape = current.shape;
-  if (current.color !== opened.color) patch.color = current.color ?? void 0;
-  if (current.image !== opened.image) {
+  if (current.shape !== opened2.shape) patch.shape = current.shape;
+  if (current.color !== opened2.color) patch.color = current.color ?? void 0;
+  if (current.image !== opened2.image) {
     patch.image = current.image;
     patch.imageKind = current.image ? "photo" : "shape";
   }
   if (Object.keys(patch).length > 0) patch.custom = true;
-  if (String(current.title || "").trim() !== String(opened.title || "").trim()) patch.title = String(current.title || "").trim();
+  if (String(current.title || "").trim() !== String(opened2.title || "").trim()) patch.title = String(current.title || "").trim();
   return Object.keys(patch).length > 0 ? patch : null;
 }
 function describeArgv(bot, text3) {
@@ -50986,10 +51266,10 @@ async function createBot(input) {
   const look = newBotLook({ ...input.look, title: input.title });
   let row = remoteTarget ? { name: input.slug, description: descriptionText, title: input.title, connectionId: input.target, remoteSource: true, sourceScoped: true, route: { connectionId: input.target, mode: "remote", profile: input.slug, targetProfile: input.slug } } : { name: input.slug, description: descriptionText, title: input.title };
   if (remoteTarget) {
-    const { image, ...rest } = look;
-    void rq("profiles.configure", { name: input.slug, ui_meta: { "hermes-bots": rest } }).catch(() => void 0);
+    const { image, ...rest2 } = look;
+    void rq("profiles.configure", { name: input.slug, ui_meta: { "hermes-bots": rest2 } }).catch(() => void 0);
     if (image) void rq("profiles.set_asset", { name: input.slug, asset: "avatar", data: image }).catch(() => void 0);
-    recordWrite(row, rest, "persisted");
+    recordWrite(row, rest2, "persisted");
   } else {
     await saveMeta(row, look, { label: "The new bot’s look" });
   }
@@ -51166,14 +51446,14 @@ function sendNativeNotifications(slotId, state, extra) {
   const os = app.ctx?.os;
   if (typeof os?.notify !== "function") return;
   const bot = state?.bot;
-  let list = [];
+  let list2 = [];
   try {
     const name = bot ? displayName(bot, metaFor(bot)) : "";
-    list = nativeNotifications(prev, state, { focused: windowFocused(), seen: notifySeen, name, keyOf: rowKey, slot: slotId });
+    list2 = nativeNotifications(prev, state, { focused: windowFocused(), seen: notifySeen, name, keyOf: rowKey, slot: slotId });
   } catch {
     return;
   }
-  for (const n of list) {
+  for (const n of list2) {
     try {
       os.notify({
         title: n.title,
@@ -52339,6 +52619,16 @@ a.gbo-src-host.is-bare .gbo-src-label { font-size: var(--gbo-src-label-size, 15p
 .md .aui-md img { max-width: 100%; border-radius: 8px; }
 /* Small images and emoji inside a line of text sit on the text. */
 .md .aui-md :is(p, li) > img { display: inline-block; height: 1.15em; width: auto; vertical-align: -0.2em; border-radius: 3px; }
+/* Your markdown (batch 43 item 4a) keeps the bubble's own colours: links,
+   markers, quotes and code take the bubble's text colour, not the bot
+   bubble's greys. */
+.bubble.is-user .md .aui-md, .bubble.is-user .md .aui-md :is(a, a:hover, blockquote, strong, b, h1, h2, h3, h4) { color: inherit; }
+.bubble.is-user .md .aui-md a { text-decoration-color: currentColor; }
+.bubble.is-user .md .aui-md li::marker { color: inherit; opacity: 0.75; }
+.bubble.is-user .md .aui-md blockquote { border-left-color: currentColor; opacity: 0.85; }
+.bubble.is-user .md .aui-md :not(pre) > code { background: #FFFFFF2E; box-shadow: none; }
+.bubble.is-user .md .aui-md pre { background: #0000001F; color: inherit; max-width: 100%; }
+.bubble.is-user .md .aui-md :is(th, td) { border-bottom-color: #FFFFFF40; }
 .gbo-media { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 /* Files a bot sends (ui/Media.tsx FileCard): one card each under the
    bubble, stacked 8px apart; a white rounded card with a soft ring and
@@ -52543,6 +52833,18 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
   color: transparent; background: linear-gradient(90deg, var(--color-text-tertiary) 0%, var(--color-text-tertiary) 35%, var(--color-text-primary) 50%, var(--color-text-tertiary) 65%, var(--color-text-tertiary) 100%);
   background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; animation: shimmer 1.4s linear infinite;
 }
+/* Hidden-instruction warnings (core/outputRisk.js): a small red mark on the
+   tool row, and a chip beside the fold line so it shows while rows are closed. */
+.gbo-risk-badge {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: var(--radius-full);
+  font-size: 10px; line-height: 16px; color: var(--color-danger-text); background: var(--color-danger-bg); cursor: help;
+}
+.gbo-risk-chip {
+  display: inline-flex; align-items: center; flex: none; margin-left: 4px; padding: 0 6px; height: 16px; border-radius: var(--radius-full); white-space: nowrap;
+  font-size: 11px; line-height: 16px; color: var(--color-danger-text); background: var(--color-danger-bg); cursor: help;
+}
+.gbo-work-fold { display: flex; align-items: center; min-width: 0; }
+.gbo-work-fold .gbo-work-fold-btn { min-width: 0; }
 .gbo-tools-wrap.is-in-fold { margin: 0; }
 .gbo-tools.is-open-list ul { margin-top: 2px; }
 
@@ -52874,6 +53176,75 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
 .gbo-slack-card.is-status { height: auto; min-height: 48px; }
 .gbo-slack-card .gbo-slack-card-sub.is-error { color: var(--color-danger-text); }
 .gbo-slack-card .gbo-slack-card-sub.is-warn { color: var(--color-warn-text); }
+/* Batch 43 sections (Triggers, Permissions, Memory; ui/InsightSection.tsx):
+   a section label that opens in place with a quiet count; detail only when
+   open; rows in the job idiom (hover actions, the reference's toggle).
+   Everything wraps or ellipsises at the narrow panel width. */
+.gbo-insight-label { gap: 6px; }
+.gbo-insight-toggle {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 0; border: 0; background: none;
+  font: inherit; color: inherit; letter-spacing: inherit; cursor: pointer;
+}
+.gbo-insight-toggle:hover { color: var(--color-text-primary); }
+.gbo-insight-toggle svg { width: 12px; height: 12px; opacity: 0.56; transition: transform 160ms var(--ease-out); }
+.gbo-insight.is-open .gbo-insight-toggle svg { transform: rotate(180deg); }
+.gbo-insight-count {
+  min-width: 18px; height: 18px; padding: 0 6px; border-radius: var(--radius-full); background: var(--color-bg-tertiary);
+  font-size: 11px; line-height: 18px; text-align: center; color: var(--color-text-secondary);
+}
+.gbo-insight-count.is-new { background: var(--bot-action, var(--color-primary)); color: #FFFFFF; }
+.gbo-insight-body { gap: 2px; min-width: 0; }
+.gbo-insight-row { position: relative; height: auto; min-height: 40px; align-items: flex-start; }
+.gbo-insight-row .panel-row__icon { margin-top: 1px; }
+.gbo-insight-row .panel-row__sub { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.gbo-insight-row > .toggle { margin-top: 2px; }
+.gbo-insight-row:hover .gbo-job-actions, .gbo-insight-row:focus-within .gbo-job-actions { opacity: 1; pointer-events: auto; }
+.gbo-insight-row .gbo-job-actions { top: 6px; transform: none; }
+.gbo-insight-row:not(:has(> .toggle)) .gbo-job-actions { right: 6px; }
+.gbo-insight-unreachable { color: var(--color-text-secondary); }
+.gbo-insight-needs, .gbo-insight-secret {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 8px; border-radius: 8px;
+  font-size: 13px; line-height: 18px; color: var(--color-text-secondary); overflow-wrap: anywhere;
+}
+.gbo-insight-secret { background: var(--color-bg-subtle); box-shadow: var(--color-border-tertiary) 0 0 0 0.5px inset; }
+.gbo-insight-secret-title { color: var(--color-ink); }
+.gbo-insight-kv { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
+.gbo-insight-k { flex: none; width: 44px; color: var(--color-text-tertiary); font-size: 12px; }
+.gbo-insight-v {
+  flex: 1 1 0; min-width: 0; padding: 2px 6px; border-radius: 6px; background: var(--color-code-block);
+  font-family: var(--font-mono-stack); font-size: 12px; line-height: 18px; color: var(--color-ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: all;
+}
+.gbo-insight-note { padding: 6px 8px; font-size: 12px; line-height: 16px; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.gbo-insight-form { display: flex; flex-direction: column; gap: 10px; padding: 8px; min-width: 0; }
+.gbo-insight-form .gbo-input, .gbo-insight-form .gbo-select, .gbo-insight-form .gbo-textarea { font-size: 13px; padding: 6px 10px; }
+.gbo-insight-form-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.gbo-copy-btn svg { width: 14px; height: 14px; }
+/* Permissions: two short lists, each with its own add row. */
+.gbo-perm-list { display: flex; flex-direction: column; gap: 2px; padding: 4px 0; min-width: 0; }
+.gbo-perm-list + .gbo-perm-list { border-top: 0.5px solid var(--color-border-tertiary); margin-top: 4px; padding-top: 8px; }
+.gbo-perm-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 4px 0 8px; min-height: 22px; }
+.gbo-perm-title { font-size: 13px; line-height: 18px; color: var(--color-ink); }
+.gbo-perm-hint { padding: 0 8px 2px; font-size: 12px; line-height: 16px; color: var(--color-text-tertiary); }
+.gbo-perm-row { min-height: 32px; align-items: center; }
+.gbo-perm-row .gbo-perm-label { white-space: normal; overflow-wrap: anywhere; }
+.gbo-perm-row .gbo-job-actions { top: 50%; transform: translateY(-50%); }
+.gbo-perm-preview { font-size: 12px; line-height: 16px; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.gbo-perm-preview.is-hermes { color: var(--color-ink); }
+/* Memory: plain sentences, a small NEW tag, the learned skills under them. */
+.gbo-memory-row { min-height: 32px; }
+.gbo-memory-edit.is-orphan .gbo-memory-orphan { padding: 0 0 4px; color: var(--color-ink); }
+.gbo-memory-text { display: block; font-size: 13px; line-height: 18px; color: var(--color-ink); white-space: normal; overflow-wrap: anywhere; }
+.gbo-memory-new {
+  display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 4px; vertical-align: 1px;
+  font-size: 10px; line-height: 14px; font-weight: 600; letter-spacing: 0.4px; color: #FFFFFF; background: var(--bot-action, var(--color-primary));
+}
+.gbo-memory-row .gbo-job-actions { top: 4px; transform: none; right: 6px; }
+.gbo-memory-skill-text {
+  margin: 2px 8px 6px; padding: 8px 10px; max-height: 220px; overflow: auto; border-radius: 8px; background: var(--color-bg-subtle);
+  font-family: var(--font-mono-stack); font-size: 12px; line-height: 18px; color: var(--color-text-secondary); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.gbo-memory-skill .gbo-link-btn { padding: 0 6px; font-size: 12px; }
 /* The Model card: one setting row, the model name and a chevron on the right. */
 .gbo-model-row { height: 36px; padding: 6px 8px; gap: 12px; cursor: pointer; }
 .gbo-model-row:hover { background: var(--color-bg-hover); }
@@ -53653,6 +54024,9 @@ var DEFAULT_ON = true;
 var app = {
   ctx: null,
   enabled: createStore(false),
+  // Batch 43 item 0: the one-time "turn the redesigned interface off" banner,
+  // shown only when this shell has no ui-preferences door for the plugin.
+  hostBanner: createStore(false),
   roster: createStore({
     rows: [],
     sources: [],
@@ -53841,6 +54215,7 @@ function storageSet2(key, value) {
   } catch {
   }
 }
+var pluginStorage = { get: storageGet, set: storageSet2 };
 function activeConnectionId() {
   try {
     return host2?.state?.connectionId?.get?.() ?? host2?.activeConnectionId?.() ?? null;
@@ -54086,9 +54461,9 @@ function waitingBotsByLane() {
     if (!bot || bot.ghost || controller && key === controllerKey) continue;
     if (!botSourceStatus(bot).available) continue;
     const lane = botLane(bot);
-    const list = byLane.get(lane) || [];
-    list.push(bot);
-    byLane.set(lane, list);
+    const list2 = byLane.get(lane) || [];
+    list2.push(bot);
+    byLane.set(lane, list2);
   }
   return byLane;
 }
@@ -54130,9 +54505,9 @@ function idleChatsByLane() {
   const add2 = (chat) => {
     if (!chat || chat.isDisposed?.() || chat.isRetiring?.() || typeof chat.idleRefresh !== "function") return;
     const lane = botLane(chat.get?.()?.bot);
-    const list = byLane.get(lane) || [];
-    if (!list.includes(chat)) list.push(chat);
-    byLane.set(lane, list);
+    const list2 = byLane.get(lane) || [];
+    if (!list2.includes(chat)) list2.push(chat);
+    byLane.set(lane, list2);
   };
   add2(controller);
   for (const tab of tabs.values()) add2(tab.controller);
@@ -55121,6 +55496,56 @@ function setEnabled(value) {
   app.enabled.set(next);
   if (next) enable();
   else disable();
+  void syncHostSettings(next);
+}
+var hostStorage = { get: storageGet, set: storageSet2 };
+function syncHostSettings(on) {
+  if (isSecondaryWindow()) return Promise.resolve();
+  return hostSettingsSync(on);
+}
+var hostSettingsSync = createHostSettingsSync((on) => reconcileHostSettings(on));
+async function reconcileHostSettings(on) {
+  try {
+    if (!on) {
+      app.hostBanner.set(false);
+      return await restoreHostSettings({ bridge: desktopBridge(), storage: hostStorage });
+    }
+    const result = await applyHostSettings({ bridge: desktopBridge(), storage: hostStorage });
+    const doc = typeof document === "undefined" ? null : document;
+    if (result.status === "unsupported" && redesignOnScreen(doc) && !storageGet(BANNER_KEY, false)) app.hostBanner.set(true);
+    return result;
+  } catch {
+    return null;
+  }
+}
+function onHostStorageEvent(key) {
+  if (isSecondaryWindow() || app.enabled.get()) return;
+  if (key !== null && key !== void 0 && key !== SHELL_KEY && key !== `hermes.plugin.${PLUGIN_ID}.${HOST_SETTINGS_KEY}`) return;
+  if (storageGet("enabled", DEFAULT_ON) !== false) return;
+  if (!hasHostRecord(hostStorage)) return;
+  void hostSettingsSync(false);
+}
+var unwatchHostStorage = null;
+function watchHostStorage() {
+  unwatchHostStorage?.();
+  unwatchHostStorage = null;
+  const target = typeof window === "undefined" ? null : window;
+  if (!target?.addEventListener) return;
+  const listener = (event) => onHostStorageEvent(event?.key);
+  target.addEventListener("storage", listener);
+  unwatchHostStorage = () => target.removeEventListener("storage", listener);
+}
+function openAppearanceSettings() {
+  dismissHostBanner();
+  try {
+    if (typeof host2?.navigate === "function") host2.navigate(APPEARANCE_PATH);
+    else openSettings();
+  } catch {
+  }
+}
+function dismissHostBanner() {
+  storageSet2(BANNER_KEY, true);
+  app.hostBanner.set(false);
 }
 function startShowWork() {
   const { value, write } = loadShowWork(
@@ -55178,8 +55603,13 @@ function start(ctx) {
   const on = storageGet("enabled", DEFAULT_ON) !== false && !isSecondaryWindow();
   app.enabled.set(on);
   if (on) enable();
+  if (on) void syncHostSettings(true);
+  else if (!isSecondaryWindow() && hasHostRecord(hostStorage)) void syncHostSettings(false);
+  watchHostStorage();
 }
 function stop() {
+  unwatchHostStorage?.();
+  unwatchHostStorage = null;
   disable();
   stock?.dispose();
   stock = null;
@@ -55199,8 +55629,8 @@ function canOpenSettings() {
   const ctx = app.ctx;
   if (typeof ctx?.runAction !== "function") return false;
   try {
-    const list = typeof ctx.listActions === "function" ? ctx.listActions() : null;
-    return !Array.isArray(list) || list.some((action) => action?.id === "nav.settings");
+    const list2 = typeof ctx.listActions === "function" ? ctx.listActions() : null;
+    return !Array.isArray(list2) || list2.some((action) => action?.id === "nav.settings");
   } catch {
     return false;
   }
@@ -55331,8 +55761,8 @@ function botsInSection(id) {
   return app.roster.get().rows.filter((bot) => !bot?.ghost && ownSectionOf(bot, state, metaFor) === id).length;
 }
 function toggleSection(name) {
-  app.collapsed.set((list) => {
-    const next = list.includes(name) ? list.filter((n) => n !== name) : [...list, name];
+  app.collapsed.set((list2) => {
+    const next = list2.includes(name) ? list2.filter((n) => n !== name) : [...list2, name];
     storageSet2("collapsed", next);
     return next;
   });
@@ -55470,7 +55900,7 @@ var OverrideBoundary = class extends React3.Component {
 };
 
 // src/ui/Chat.tsx
-import * as React27 from "react";
+import * as React31 from "react";
 
 // src/core/colors.js
 function expandHex(hex) {
@@ -55617,20 +56047,20 @@ function drawerKeyDown(event, container, onClose, doc = globalThis.document) {
     return;
   }
   if (event.key !== "Tab") return;
-  const list = focusables(container);
-  if (!list.length) {
+  const list2 = focusables(container);
+  if (!list2.length) {
     event.preventDefault?.();
     return;
   }
   const active = doc?.activeElement;
-  const index = list.indexOf(active);
+  const index = list2.indexOf(active);
   const inside = Boolean(active && container?.contains?.(active));
   if (event.shiftKey && (index <= 0 || !inside)) {
     event.preventDefault?.();
-    list[list.length - 1].focus();
-  } else if (!event.shiftKey && (index === list.length - 1 || !inside)) {
+    list2[list2.length - 1].focus();
+  } else if (!event.shiftKey && (index === list2.length - 1 || !inside)) {
     event.preventDefault?.();
-    list[0].focus();
+    list2[0].focus();
   }
 }
 
@@ -55739,9 +56169,9 @@ function isSeparator(line, cols) {
   const parts = cells(line);
   return parts.length === cols && parts.every((cell) => /^\s*:?-+:?\s*$/.test(cell));
 }
-var interrupts = (rest) => /^ {0,3}(?:>|`{3}|~{3}|#{1,6}(?:[ \t]|$)|[-*+][ \t]+\S|1[.)][ \t]+\S)/.test(rest) || RULE.test(rest);
-function closesFence(rest, fence) {
-  const m = /^ {0,3}(`+|~+)[ \t]*$/.exec(rest);
+var interrupts = (rest2) => /^ {0,3}(?:>|`{3}|~{3}|#{1,6}(?:[ \t]|$)|[-*+][ \t]+\S|1[.)][ \t]+\S)/.test(rest2) || RULE.test(rest2);
+function closesFence(rest2, fence) {
+  const m = /^ {0,3}(`+|~+)[ \t]*$/.exec(rest2);
   return Boolean(m && m[1][0] === fence.char && m[1].length >= fence.len);
 }
 function cloneState(st) {
@@ -55779,14 +56209,14 @@ function scanLine(st, raw, offset) {
   let pos = 0;
   let matched = 0;
   for (const c2 of containers) {
-    const rest2 = line.slice(pos);
+    const rest3 = line.slice(pos);
     if (c2.type === "quote") {
-      const m = /^ {0,3}>/.exec(rest2);
+      const m = /^ {0,3}>/.exec(rest3);
       if (!m) break;
       pos += m[0].length;
       if (line[pos] === " ") pos += 1;
-    } else if (rest2.trim()) {
-      if (spaces(rest2) < c2.indent) break;
+    } else if (rest3.trim()) {
+      if (spaces(rest3) < c2.indent) break;
       pos += c2.indent;
     }
     matched += 1;
@@ -55802,14 +56232,14 @@ function scanLine(st, raw, offset) {
     }
     st.leaf = leaf = null;
   }
-  let rest = line.slice(pos);
-  if (!rest.trim()) {
+  let rest2 = line.slice(pos);
+  if (!rest2.trim()) {
     containers.length = matched;
     st.leaf = null;
     info.blank = true;
     return info;
   }
-  if (matched < containers.length && leaf && leaf.type === "para" && !interrupts(rest)) {
+  if (matched < containers.length && leaf && leaf.type === "para" && !interrupts(rest2)) {
     leaf.ranges.push(span(pos));
     info.leaf = leaf;
     return info;
@@ -55819,27 +56249,27 @@ function scanLine(st, raw, offset) {
     st.leaf = leaf = null;
   }
   for (; ; ) {
-    if (spaces(rest) >= 4) break;
-    const q = /^ {0,3}> ?/.exec(rest);
+    if (spaces(rest2) >= 4) break;
+    const q = /^ {0,3}> ?/.exec(rest2);
     if (q) {
       containers.push({ type: "quote" });
       pos += q[0].length;
-      rest = line.slice(pos);
+      rest2 = line.slice(pos);
       info.opened += 1;
       st.leaf = leaf = null;
       continue;
     }
-    if (RULE.test(rest)) break;
-    const l = LIST_RE.exec(rest);
+    if (RULE.test(rest2)) break;
+    const l = LIST_RE.exec(rest2);
     if (l) {
-      const after = rest.slice(l[0].length);
+      const after = rest2.slice(l[0].length);
       const blankItem = !after.trim();
       if (leaf && leaf.type === "para" && (blankItem || /\d/.test(l[2][0]) && !/^1[.)]$/.test(l[2]))) break;
       let n = l[3].length;
       if (blankItem || n >= 5) n = 1;
       containers.push({ type: "list", indent: l[1].length + l[2].length + n });
       pos += Math.min(l[0].length, l[1].length + l[2].length + n);
-      rest = line.slice(pos);
+      rest2 = line.slice(pos);
       info.opened += 1;
       st.leaf = leaf = null;
       if (blankItem) break;
@@ -55848,28 +56278,28 @@ function scanLine(st, raw, offset) {
     break;
   }
   info.pos = pos;
-  info.rest = rest;
-  if (!rest.trim()) {
+  info.rest = rest2;
+  if (!rest2.trim()) {
     st.leaf = null;
     info.blank = true;
     return info;
   }
   const range = span(pos);
-  if (spaces(rest) >= 4) {
+  if (spaces(rest2) >= 4) {
     if (leaf && leaf.type === "para") {
       leaf.ranges.push(range);
       info.leaf = leaf;
     } else info.leaf = st.leaf = { type: "indented" };
     return info;
   }
-  const f2 = FENCE_OPEN.exec(rest);
+  const f2 = FENCE_OPEN.exec(rest2);
   if (f2 && !(f2[2][0] === "`" && f2[3].includes("`"))) {
     const prefix = containers.map((c2) => c2.type === "quote" ? "> " : " ".repeat(c2.indent)).join("") + f2[1];
     info.leaf = st.leaf = { type: "fence", char: f2[2][0], len: f2[2].length, prefix };
     info.openedFence = true;
     return info;
   }
-  if (ATX.test(rest)) {
+  if (ATX.test(rest2)) {
     info.leaf = st.leaf = { type: "heading", ranges: [range] };
     return info;
   }
@@ -55881,21 +56311,21 @@ function scanLine(st, raw, offset) {
   if (leaf && leaf.type === "para") {
     const head = leaf.ranges[leaf.ranges.length - 1];
     const header = st.source.slice(head[0], head[1]).replace(/\r$/, "");
-    if (hasPipe(header) && isSeparator(rest, cells(header).length)) {
+    if (hasPipe(header) && isSeparator(rest2, cells(header).length)) {
       info.leaf = st.leaf = { type: "table", cols: cells(header).length, ranges: [] };
       info.separator = true;
       return info;
     }
   }
-  if (RULE.test(rest) || leaf && leaf.type === "para" && /^ {0,3}(?:=+|-+)[ \t]*$/.test(rest)) {
+  if (RULE.test(rest2) || leaf && leaf.type === "para" && /^ {0,3}(?:=+|-+)[ \t]*$/.test(rest2)) {
     st.leaf = null;
     info.rule = true;
     return info;
   }
-  const def = DEF.exec(rest);
+  const def = DEF.exec(rest2);
   if (def && !(leaf && leaf.type === "para")) {
     const label = normLabel(def[1]);
-    const hasDest = /^\s*\S/.test(rest.slice(def[0].length));
+    const hasDest = /^\s*\S/.test(rest2.slice(def[0].length));
     if (label.startsWith("^")) {
       st.defs.add(label);
       info.leaf = st.leaf = { type: "para", ranges: [range] };
@@ -55913,15 +56343,15 @@ function scanLine(st, raw, offset) {
 }
 function openMediaTag(line) {
   for (const match of line.matchAll(/[`"']?MEDIA:/g)) {
-    const rest = line.slice(match.index + match[0].length).replace(/^\s*/, "");
-    if (!rest) return match.index;
-    const q = rest[0];
+    const rest2 = line.slice(match.index + match[0].length).replace(/^\s*/, "");
+    if (!rest2) return match.index;
+    const q = rest2[0];
     if (q === "`" || q === '"' || q === "'") {
-      if (rest.indexOf(q, 1) < 0) return match.index;
+      if (rest2.indexOf(q, 1) < 0) return match.index;
       continue;
     }
-    const path = /^[^\s`"]+/.exec(rest);
-    if (!path || path[0].length === rest.length) return match.index;
+    const path = /^[^\s`"]+/.exec(rest2);
+    if (!path || path[0].length === rest2.length) return match.index;
   }
   return -1;
 }
@@ -55929,16 +56359,16 @@ function openMediaTagIn(text3) {
   const at = text3.lastIndexOf("MEDIA:");
   if (at < 0) return -1;
   const start2 = at > 0 && "`\"'".includes(text3[at - 1]) ? at - 1 : at;
-  const rest = text3.slice(at + 6).replace(/^\s*/, "");
-  if (!rest) return start2;
-  const q = rest[0];
+  const rest2 = text3.slice(at + 6).replace(/^\s*/, "");
+  if (!rest2) return start2;
+  const q = rest2[0];
   if (q === "`" || q === '"' || q === "'") {
-    const close = rest.indexOf(q, 1);
-    const nl = rest.indexOf("\n");
+    const close = rest2.indexOf(q, 1);
+    const nl = rest2.indexOf("\n");
     return close < 0 && nl < 0 ? start2 : -1;
   }
-  const path = /^[^\s`"]+/.exec(rest);
-  return path && path[0].length === rest.length ? start2 : -1;
+  const path = /^[^\s`"]+/.exec(rest2);
+  return path && path[0].length === rest2.length ? start2 : -1;
 }
 function typedAttrs(body) {
   let text3 = body;
@@ -56025,10 +56455,10 @@ function delimiterRun(t, i, j) {
   return { ch, start: i, end: j, count: j - i, rem: j - i, canOpen, canClose, removed: false };
 }
 var scanStats = { emphasisSteps: 0 };
-function processEmphasis(list) {
-  const n = list.length;
+function processEmphasis(list2) {
+  const n = list2.length;
   const up = new Int32Array(n);
-  for (let i = 0; i < n; i += 1) up[i] = list[i].removed || list[i].rem === 0 ? i - 1 : i;
+  for (let i = 0; i < n; i += 1) up[i] = list2[i].removed || list2[i].rem === 0 ? i - 1 : i;
   const live = (from) => {
     let r = from;
     while (r >= 0 && up[r] !== r) r = up[r];
@@ -56041,14 +56471,14 @@ function processEmphasis(list) {
   };
   const bottoms = /* @__PURE__ */ new Map();
   for (let ci = 0; ci < n; ci += 1) {
-    const c2 = list[ci];
+    const c2 = list2[ci];
     while (!c2.removed && c2.canClose && c2.rem > 0) {
       const kind = c2.ch === "~" ? `~${c2.count}` : `${c2.ch}${c2.canOpen ? 1 : 0}${c2.count % 3}`;
       const bottom = bottoms.get(kind) ?? 0;
       let oi = live(ci - 1);
       for (; oi >= bottom; oi = live(oi - 1)) {
         scanStats.emphasisSteps += 1;
-        const d2 = list[oi];
+        const d2 = list2[oi];
         if (d2.ch !== c2.ch || !d2.canOpen) continue;
         if (c2.ch === "~") {
           if (d2.count !== c2.count) continue;
@@ -56059,7 +56489,7 @@ function processEmphasis(list) {
         bottoms.set(kind, ci);
         break;
       }
-      const o = list[oi];
+      const o = list2[oi];
       if (c2.firstOpener === void 0) c2.firstOpener = oi;
       const use = c2.ch === "~" ? Math.min(o.rem, c2.rem) : o.rem >= 2 && c2.rem >= 2 ? 2 : 1;
       o.rem -= use;
@@ -56067,7 +56497,7 @@ function processEmphasis(list) {
       if (o.rem === 0) up[oi] = oi - 1;
       for (let k = live(ci - 1); k > oi; k = live(k - 1)) {
         scanStats.emphasisSteps += 1;
-        list[k].removed = true;
+        list2[k].removed = true;
         up[k] = k - 1;
       }
       if (c2.rem === 0) up[ci] = ci - 1;
@@ -56327,11 +56757,11 @@ function safeParts(input) {
   } else {
     const after = cloneState(st);
     const info = scanLine(after, lastRaw, lastStart);
-    const rest = info.rest.replace(/\r$/, "");
+    const rest2 = info.rest.replace(/\r$/, "");
     if (info.inFence) {
       closeFence = info.inFence;
       const partial = new RegExp(`^ {0,3}\\${info.inFence.char}+[ \\t]*$`);
-      if (!rest.trim() || partial.test(rest) || MEDIA_WHOLE.test(rest)) cut2 = lastStart;
+      if (!rest2.trim() || partial.test(rest2) || MEDIA_WHOLE.test(rest2)) cut2 = lastStart;
       else {
         const tag = openMediaTag(lastRaw);
         if (tag >= 0) cut2 = lastStart + tag;
@@ -56343,15 +56773,15 @@ function safeParts(input) {
         cut2 = lastStart + tokens.at;
         pending = tokens.pending;
       }
-    } else if (info.openedFence || info.blank || /^ {0,3}#{1,6}[ \t]*$/.test(rest) || /^\d{1,9}[.)]?$/.test(rest.trim()) || /^ {0,3}(?:`{1,2}|~{1,2})$/.test(rest) || info.rule || // A reference definition is invisible once it has a destination
+    } else if (info.openedFence || info.blank || /^ {0,3}#{1,6}[ \t]*$/.test(rest2) || /^\d{1,9}[.)]?$/.test(rest2.trim()) || /^ {0,3}(?:`{1,2}|~{1,2})$/.test(rest2) || info.rule || // A reference definition is invisible once it has a destination
     // (it only resolves links); before that it would show as text.
-    info.leaf && info.leaf.type === "def" && !info.defComplete || MEDIA_WHOLE.test(rest) || MEDIA_WHOLE.test(lastRaw)) {
+    info.leaf && info.leaf.type === "def" && !info.defComplete || MEDIA_WHOLE.test(rest2) || MEDIA_WHOLE.test(lastRaw)) {
       cut2 = lastStart;
       if (before && before.ranges) region = before;
-    } else if (!info.separator && before && before.type === "para" && info.leaf && info.leaf.type === "para" && separatorish(rest) && hasPipe(source.slice(before.ranges[before.ranges.length - 1][0], before.ranges[before.ranges.length - 1][1]))) {
+    } else if (!info.separator && before && before.type === "para" && info.leaf && info.leaf.type === "para" && separatorish(rest2) && hasPipe(source.slice(before.ranges[before.ranges.length - 1][0], before.ranges[before.ranges.length - 1][1]))) {
       cut2 = before.ranges[before.ranges.length - 1][2];
       region = before;
-    } else if (info.leaf && info.leaf.type === "para" && hasPipe(rest)) {
+    } else if (info.leaf && info.leaf.type === "para" && hasPipe(rest2)) {
       cut2 = lastStart;
       region = before && before.type === "para" ? before : null;
     } else {
@@ -56434,10 +56864,10 @@ function draftFromToolResult(text3) {
   }
 }
 function withEmailDrafts(items) {
-  const list = Array.isArray(items) ? items : [];
+  const list2 = Array.isArray(items) ? items : [];
   const latest = /* @__PURE__ */ new Map();
   const created = /* @__PURE__ */ new Map();
-  for (const item of list) {
+  for (const item of list2) {
     if (item?.kind !== "tools" || !Array.isArray(item.tools)) continue;
     for (const tool of item.tools) {
       if (!DRAFT_TOOLS.has(String(tool?.name || "")) || tool.status === "running" || !tool.result) continue;
@@ -56447,10 +56877,10 @@ function withEmailDrafts(items) {
       if (tool.name === CREATE_TOOL && !created.has(draft.id)) created.set(draft.id, item.id);
     }
   }
-  if (!created.size) return list;
+  if (!created.size) return list2;
   const out = [];
   const placed = /* @__PURE__ */ new Set();
-  for (const item of list) {
+  for (const item of list2) {
     out.push(item);
     if (item?.kind !== "tools") continue;
     for (const [draftId, groupId] of created) {
@@ -56504,7 +56934,7 @@ function createSingleFlight() {
 }
 var EMAIL = /^[^@\s<>,;"]+@[^@\s<>,;"]+\.[^@\s<>,;"]+$/;
 function parseAddresses(text3) {
-  const list = [];
+  const list2 = [];
   const bad = [];
   const seen = /* @__PURE__ */ new Set();
   for (const piece of String(text3 || "").split(/[,;\s]+/)) {
@@ -56516,11 +56946,11 @@ function parseAddresses(text3) {
     }
     if (seen.has(value.toLowerCase())) continue;
     seen.add(value.toLowerCase());
-    list.push(value);
+    list2.push(value);
   }
-  return { list, bad };
+  return { list: list2, bad };
 }
-var addressText = (list) => Array.isArray(list) ? list.join(", ") : "";
+var addressText = (list2) => Array.isArray(list2) ? list2.join(", ") : "";
 var MODE_LABELS = { approval: "Needs approval", allow: "Allow recipient", disabled: "Drafts off" };
 var modeLabel = (mode) => MODE_LABELS[mode] || MODE_LABELS.approval;
 function inReplyText(reply) {
@@ -56579,16 +57009,16 @@ var UNDO_RECEIPT = /^↶ Undid \d+ (?:turns?|messages?)\b/;
 function isUndoEcho(item) {
   return item?.kind === "command" && !item.running && !item.error && UNDO_COMMAND.test(String(item.command || "").trim()) && UNDO_RECEIPT.test(String(item.output || "").trim());
 }
-function userTextBefore(list, index) {
-  for (let i = index - 1; i >= 0; i -= 1) if (list[i]?.kind === "user") return String(list[i].text || "");
+function userTextBefore(list2, index) {
+  for (let i = index - 1; i >= 0; i -= 1) if (list2[i]?.kind === "user") return String(list2[i].text || "");
   return "";
 }
 function withTurnCards(items, { busy = false, retry = null } = {}) {
-  const list = Array.isArray(items) ? items : [];
+  const list2 = Array.isArray(items) ? items : [];
   const out = [];
   let changed = false;
-  for (let i = 0; i < list.length; i += 1) {
-    const item = list[i];
+  for (let i = 0; i < list2.length; i += 1) {
+    const item = list2[i];
     if (isUndoEcho(item)) {
       changed = true;
       out.push({ kind: "undo-note", id: item.id, at: item.at, text: UNDO_NOTE });
@@ -56601,9 +57031,9 @@ function withTurnCards(items, { busy = false, retry = null } = {}) {
     }
     changed = true;
     const detail = [String(item.text || "").trim()];
-    if (item.kind === "error" && list[i + 1]?.kind === "notice" && list[i + 1].failedTurn) {
+    if (item.kind === "error" && list2[i + 1]?.kind === "notice" && list2[i + 1].failedTurn) {
       i += 1;
-      detail.push(String(list[i].text || "").trim());
+      detail.push(String(list2[i].text || "").trim());
     }
     out.push({ kind: "turn-error", id: item.id, at: item.at, detail: detail.filter(Boolean).join("\n") });
   }
@@ -56800,9 +57230,9 @@ function botHandle2(bot) {
 }
 var handleFor = (bot) => botHandle2(bot);
 function claimDefaultHandles(rows) {
-  const list = Array.isArray(rows) ? rows : [];
-  const taken = new Set(list.filter((row) => String(row?.name || "").trim() === "hermes").map((row) => String(row?.connectionId || "")));
-  return list.map((row) => String(row?.name || "").trim() === "default" && taken.has(String(row?.connectionId || "")) ? { ...row, hermesHandleTaken: true } : row);
+  const list2 = Array.isArray(rows) ? rows : [];
+  const taken = new Set(list2.filter((row) => String(row?.name || "").trim() === "hermes").map((row) => String(row?.connectionId || "")));
+  return list2.map((row) => String(row?.name || "").trim() === "default" && taken.has(String(row?.connectionId || "")) ? { ...row, hermesHandleTaken: true } : row);
 }
 function friendlyTitle(bot) {
   return String(bot?.ui_meta?.["hermes-bots"]?.title || bot?.title || "").trim();
@@ -56815,9 +57245,9 @@ function botMentionTag(bot) {
   return botHandle2(bot);
 }
 function mentionNote(bots) {
-  const list = Array.isArray(bots) ? bots : [];
-  if (!list.length) return "";
-  const lines = list.map((bot) => {
+  const list2 = Array.isArray(bots) ? bots : [];
+  if (!list2.length) return "";
+  const lines = list2.map((bot) => {
     const handle = botHandle2(bot);
     const title = friendlyTitle(bot);
     const target = bot.remoteSource && bot.connectionId ? `${bot.name}@${bot.connectionId}` : botHandle2({ name: bot.name, hermesHandleTaken: bot.hermesHandleTaken });
@@ -57351,8 +57781,8 @@ ${value}`);
     }
     if (here) inputRef.current?.focus();
   };
-  const addFiles = async (list) => {
-    const picked = Array.from(list || []);
+  const addFiles = async (list2) => {
+    const picked = Array.from(list2 || []);
     if (!picked.length) return;
     const mine = ownerRef.current;
     const controller2 = new AbortController();
@@ -57577,6 +58007,7 @@ var IconDot = () => /* @__PURE__ */ jsxs5("svg", { ...base2, children: [
   /* @__PURE__ */ jsx6("path", { d: "M20 12a8 8 0 0 1-11.6 7.1L4 20l.9-4.4A8 8 0 1 1 20 12Z" }),
   /* @__PURE__ */ jsx6("circle", { cx: "12", cy: "12", r: "2.2", fill: "currentColor", stroke: "none" })
 ] });
+var IconBolt = () => /* @__PURE__ */ jsx6("svg", { ...base2, children: /* @__PURE__ */ jsx6("path", { d: "M13 3 5 13.5h6L10 21l8-10.5h-6L13 3Z" }) });
 var IconFolder = () => /* @__PURE__ */ jsx6("svg", { ...base2, children: /* @__PURE__ */ jsx6("path", { d: "M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" }) });
 
 // src/ui/kit.tsx
@@ -58399,9 +58830,9 @@ import * as React8 from "react";
 import { Fragment as Fragment5, jsx as jsx9, jsxs as jsxs8 } from "react/jsx-runtime";
 var QUICK_REACTIONS = ["❤️", "👍", "👎", "😂", "‼️", "❓"];
 function Reactions({ item, onReact }) {
-  const list = Array.isArray(item.reactions) ? item.reactions : [];
-  if (!list.length) return null;
-  return /* @__PURE__ */ jsx9("div", { className: "gbo-reactions", children: list.map((reaction) => /* @__PURE__ */ jsx9(
+  const list2 = Array.isArray(item.reactions) ? item.reactions : [];
+  if (!list2.length) return null;
+  return /* @__PURE__ */ jsx9("div", { className: "gbo-reactions", children: list2.map((reaction) => /* @__PURE__ */ jsx9(
     "button",
     {
       type: "button",
@@ -59455,7 +59886,7 @@ var BOT_EVENTS = [
 function cut(text3, n) {
   return Array.from(String(text3)).slice(0, n).join("");
 }
-var sorted = (list) => [...list].sort((a2, b2) => a2 < b2 ? -1 : a2 > b2 ? 1 : 0);
+var sorted = (list2) => [...list2].sort((a2, b2) => a2 < b2 ? -1 : a2 > b2 ? 1 : 0);
 function slackManifest(botName) {
   const name = String(botName || "").trim() || "Hermes";
   const description = `${name}, your Hermes bot`;
@@ -59498,8 +59929,8 @@ function slackTokenError(kind, value) {
   return null;
 }
 function slackPlatformFrom(response) {
-  const list = Array.isArray(response?.platforms) ? response.platforms : [];
-  const entry = list.find((p) => p && typeof p === "object" && String(p.id || "") === SLACK_PLATFORM);
+  const list2 = Array.isArray(response?.platforms) ? response.platforms : [];
+  const entry = list2.find((p) => p && typeof p === "object" && String(p.id || "") === SLACK_PLATFORM);
   return entry || null;
 }
 function slackAlreadySet(entry) {
@@ -59532,9 +59963,9 @@ function slackServed({ status, response, profile } = {}) {
   if (status && typeof status === "object" && "gateway_running" in status) {
     return status.gateway_running === true && Array.isArray(status.gateway_shared_with) && status.gateway_shared_with.map(String).includes(name);
   }
-  const list = Array.isArray(response?.platforms) ? response.platforms : [];
+  const list2 = Array.isArray(response?.platforms) ? response.platforms : [];
   const marker = `/p/${name}`;
-  return list.some((p) => {
+  return list2.some((p) => {
     const url = typeof p?.ingress_url === "string" ? p.ingress_url : "";
     if (!url || p?.gateway_running !== true) return false;
     try {
@@ -60060,17 +60491,17 @@ function enableSlackProvisioning(bot) {
 // src/ui/SourceLink.tsx
 import { jsx as jsx13, jsxs as jsxs12 } from "react/jsx-runtime";
 async function openSource(urls) {
-  const list = (Array.isArray(urls) ? urls : [urls]).filter(Boolean);
+  const list2 = (Array.isArray(urls) ? urls : [urls]).filter(Boolean);
   const open = app.ctx?.os?.openExternal;
   if (typeof open === "function") {
-    for (const url of list) {
+    for (const url of list2) {
       try {
         if (await open.call(app.ctx.os, url) !== false) return;
       } catch {
       }
     }
   }
-  const web = list.find((url) => /^https?:\/\//i.test(url));
+  const web = list2.find((url) => /^https?:\/\//i.test(url));
   if (web) openExternalLink(web);
 }
 function GlobeMark() {
@@ -61000,7 +61431,7 @@ function useStickToBottom(dep, mine, latest = "") {
 }
 
 // src/ui/Profile.tsx
-import * as React23 from "react";
+import * as React27 from "react";
 
 // src/core/screenThumb.js
 var THUMB_STORAGE_KEY = "screen-thumbs";
@@ -61667,7 +62098,7 @@ function AdvancedConfig({ bot, state, setState }) {
   ] });
   if (!state.loaded) return /* @__PURE__ */ jsx17("div", { className: "gbo-form-note", children: "Loading the bot’s config…" });
   const skills = filter.trim() ? state.skills.filter((s) => s.name.toLowerCase().includes(filter.trim().toLowerCase())) : state.skills;
-  const on = (list) => list.filter((x) => x.enabled).length;
+  const on = (list2) => list2.filter((x) => x.enabled).length;
   return /* @__PURE__ */ jsxs16("div", { style: { display: "flex", flexDirection: "column", gap: 14 }, children: [
     /* @__PURE__ */ jsx17(ModelPicker, { bot, value: { provider: state.provider, model: state.model }, onChange: (patch) => setState((s) => ({ ...s, dirtyModel: true, ...patch })) }),
     /* @__PURE__ */ jsxs16(Field, { label: `Skills · ${on(state.skills)} of ${state.skills.length} on`, children: [
@@ -62194,8 +62625,8 @@ function LegacySlackDialog({ bot, initial, onClose }) {
     try {
       await approveSlackPairing(bot, row.request_id);
       if (gone()) return;
-      setApproved((list) => [...list, row.request_id]);
-      setPending((list) => list.filter((p) => p.request_id !== row.request_id));
+      setApproved((list2) => [...list2, row.request_id]);
+      setPending((list2) => list2.filter((p) => p.request_id !== row.request_id));
     } catch (failure) {
       if (!gone()) setError(String(failure?.message || failure));
     } finally {
@@ -62591,7 +63022,7 @@ function EditProfileDialog({ bot: row, onClose }) {
     return typeof cached2 === "string" && cached2 ? { ...row, description: cached2 } : row;
   });
   const meta = metaFor(row);
-  const [opened] = React19.useState(() => lookOf(row, meta));
+  const [opened2] = React19.useState(() => lookOf(row, meta));
   const [look, setLook] = React19.useState(() => lookOf(row, meta));
   const [description, setDescriptionState] = React19.useState(String(bot.description || ""));
   const descriptionTouched = React19.useRef(false);
@@ -62619,7 +63050,7 @@ function EditProfileDialog({ bot: row, onClose }) {
     setBusy(true);
     setError(null);
     try {
-      const failed = await saveProfileEdits(bot, { look: editedLook(opened, look), description, advanced: advancedOpen ? adv : null });
+      const failed = await saveProfileEdits(bot, { look: editedLook(opened2, look), description, advanced: advancedOpen ? adv : null });
       if (failed.length) setError(`Saved, except: ${failed.join(", ")}`);
       else onClose();
     } catch (err2) {
@@ -63055,7 +63486,7 @@ function NewGroup({ route, onDone }) {
           const key = rowKey(bot);
           const on = picked.includes(key);
           return /* @__PURE__ */ jsxs20("label", { className: `gbo-pick-row${on ? " is-on" : ""}`, children: [
-            /* @__PURE__ */ jsx21("input", { type: "checkbox", checked: on, onChange: () => setPicked((list) => on ? list.filter((k) => k !== key) : [...list, key]) }),
+            /* @__PURE__ */ jsx21("input", { type: "checkbox", checked: on, onChange: () => setPicked((list2) => on ? list2.filter((k) => k !== key) : [...list2, key]) }),
             /* @__PURE__ */ jsx21(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta: metaFor(bot), size: 22 }),
             displayName(bot, metaFor(bot))
           ] }, key);
@@ -63706,14 +64137,14 @@ function requestDeleteSection(id) {
   else roster2.sectionDelete.set({ id, name: section.name, count });
 }
 function sectionMenuEntries(section) {
-  const list = app.sections.get().sections;
-  const index = section.own ? list.findIndex((entry) => entry.id === section.id) : -1;
+  const list2 = app.sections.get().sections;
+  const index = section.own ? list2.findIndex((entry) => entry.id === section.id) : -1;
   if (index < 0) return [{ label: "New section…", icon: /* @__PURE__ */ jsx22(IconFolder, {}), onSelect: () => startNewSection() }];
-  const id = list[index].id;
+  const id = list2[index].id;
   return [
     { label: "Rename…", icon: /* @__PURE__ */ jsx22(IconEdit, {}), onSelect: () => roster2.sectionEdit.set({ kind: "rename", id }) },
     { label: "Move up", disabled: index === 0, onSelect: () => moveOwnSection(id, -1) },
-    { label: "Move down", disabled: index === list.length - 1, onSelect: () => moveOwnSection(id, 1) },
+    { label: "Move down", disabled: index === list2.length - 1, onSelect: () => moveOwnSection(id, 1) },
     "sep",
     { label: "New section…", icon: /* @__PURE__ */ jsx22(IconFolder, {}), onSelect: () => startNewSection() },
     "sep",
@@ -64290,9 +64721,1072 @@ function closeAllScreens() {
 setScreenOpener(openBotScreen);
 onRosterParityStop(closeAllScreens);
 
-// src/ui/OverlayScroll.tsx
+// src/ui/Triggers.tsx
+import * as React23 from "react";
+
+// src/core/triggers.js
+var DELIVER_OPTIONS = Object.freeze(["log", "telegram", "discord", "slack", "email", "github_comment"]);
+var DELIVER_LABELS = Object.freeze({ log: "Log", telegram: "Telegram", discord: "Discord", slack: "Slack", email: "Email", github_comment: "GitHub comment" });
+var SIGNATURE_OPTIONS = Object.freeze(["generic", "github", "gitlab", "linear"]);
+var SIGNATURE_LABELS = Object.freeze({ generic: "Generic (timestamped)", github: "GitHub", gitlab: "GitLab", linear: "Linear" });
+var SOURCE_NAMES = Object.freeze({ generic: "Any service", github: "GitHub", gitlab: "GitLab", linear: "Linear" });
+var NAME_RE2 = /^[a-z0-9][a-z0-9_-]*$/;
+function scoped2(scope, request2) {
+  return { ...scope?.connectionId ? { connectionId: scope.connectionId } : {}, profile: scope.profile, priority: "foreground", ...request2 };
+}
+var listTriggersRequest = (scope) => scoped2(scope, { path: "/api/webhooks" });
+var toggleTriggerRequest = (scope, name, enabled) => scoped2(scope, { path: `/api/webhooks/${encodeURIComponent(name)}/enabled`, method: "PUT", body: { enabled: Boolean(enabled) } });
+var deleteTriggerRequest = (scope, name) => scoped2(scope, { path: `/api/webhooks/${encodeURIComponent(name)}`, method: "DELETE" });
+var turnOnWebhooksRequest = (scope) => scoped2(scope, { path: "/api/config", method: "PUT", body: { config: { platforms: { webhook: { enabled: true } } } } });
+function emptyTriggerForm() {
+  return { name: "", description: "", prompt: "", events: "", skills: "", deliver: "log", deliverOnly: false, signature: "generic" };
+}
+function normalizeTriggerName(name) {
+  return String(name || "").trim().toLowerCase().replace(/ /g, "-");
+}
+var list = (text3) => String(text3 || "").split(",").map((item) => item.trim()).filter(Boolean);
+function triggerExistsMessage(name) {
+  return `A trigger named “${normalizeTriggerName(name)}” already exists. Pick another name.`;
+}
+function triggerNameTaken(routes, name) {
+  const wanted = normalizeTriggerName(name);
+  return Boolean(wanted) && (routes || []).some((route) => normalizeTriggerName(route?.name) === wanted);
+}
+function triggerFormProblem(form, routes = []) {
+  const name = normalizeTriggerName(form?.name);
+  if (!name) return "Name required";
+  if (!NAME_RE2.test(name)) return "Invalid name. Use lowercase alphanumeric with hyphens/underscores.";
+  if (triggerNameTaken(routes, name)) return triggerExistsMessage(name);
+  if (form?.deliverOnly && (form?.deliver || "log") === "log") return "Direct delivery requires a real target (telegram, discord, …), not ‘log’.";
+  if (!DELIVER_OPTIONS.includes(form?.deliver || "log")) return "Pick where it delivers";
+  if (!SIGNATURE_OPTIONS.includes(form?.signature || "generic")) return "Pick a signature";
+  return "";
+}
+function createTriggerBody(form) {
+  const events = list(form?.events);
+  const skills = list(form?.skills);
+  const description = String(form?.description || "").trim();
+  const prompt = String(form?.prompt || "").trim();
+  return {
+    deliver: form?.deliver || "log",
+    deliver_only: Boolean(form?.deliverOnly),
+    description: description || void 0,
+    events: events.length ? events : void 0,
+    name: String(form?.name || "").trim(),
+    prompt: prompt || void 0,
+    signature: form?.signature || "generic",
+    skills: skills.length ? skills : void 0
+  };
+}
+var createTriggerRequest = (scope, form) => scoped2(scope, { path: "/api/webhooks", method: "POST", body: createTriggerBody(form) });
+var oneLine2 = (text3, max = 90) => {
+  const line = String(text3 || "").replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+};
+function triggerSource(route) {
+  const sig = String(route?.signature || "");
+  const who = SOURCE_NAMES[sig] || (sig ? sig : "Any service");
+  const events = Array.isArray(route?.events) ? route.events.filter(Boolean) : [];
+  return `${who} · ${events.length ? events.join(", ") : "every event"}`;
+}
+function triggerRuns(route) {
+  const deliver = String(route?.deliver || "log");
+  const to = DELIVER_LABELS[deliver] || deliver;
+  if (route?.deliver_only) return `Forwards the payload to ${to}`;
+  const skills = Array.isArray(route?.skills) ? route.skills.filter(Boolean) : [];
+  const what = route?.prompt ? `Runs: ${oneLine2(route.prompt)}` : route?.script ? "Runs its script" : skills.length ? `Runs with ${skills.join(", ")}` : "Runs the bot on the event";
+  return deliver === "log" ? what : `${what} → ${to}`;
+}
+function triggerMade(route, locale) {
+  const at = route?.created_at ? new Date(route.created_at) : null;
+  if (!at || Number.isNaN(at.getTime())) return "";
+  return `Made ${at.toLocaleDateString(locale, { day: "numeric", month: "short" })}`;
+}
+function triggersFrom(response) {
+  const subs = Array.isArray(response?.subscriptions) ? response.subscriptions : [];
+  return {
+    platformOn: Boolean(response?.enabled),
+    baseUrl: String(response?.base_url || ""),
+    routes: subs.filter((route) => route && typeof route.name === "string" && route.name).map((route) => ({
+      name: route.name,
+      description: String(route.description || ""),
+      source: triggerSource(route),
+      runs: triggerRuns(route),
+      made: triggerMade(route),
+      url: String(route.url || ""),
+      enabled: route.enabled !== false,
+      secretSet: Boolean(route.secret_set)
+    }))
+  };
+}
+
+// src/core/insight.js
+function reachLine(kind, detail = "") {
+  if (kind === "no-route" || kind === "unreachable") return "Can’t reach this bot right now, so nothing from another machine is shown.";
+  if (kind === "refused") return detail || "This bot’s Hermes refused the request.";
+  return "";
+}
+
+// src/ui/InsightSection.tsx
 import * as React22 from "react";
 import { jsx as jsx24, jsxs as jsxs22 } from "react/jsx-runtime";
+function InsightSection({
+  id,
+  title,
+  count,
+  actions,
+  open,
+  onToggle,
+  children
+}) {
+  const bodyId = `gbo-insight-${id}`;
+  return /* @__PURE__ */ jsxs22("section", { className: `gbo-panel-section gbo-insight is-${id}${open ? " is-open" : ""}`, children: [
+    /* @__PURE__ */ jsxs22("div", { className: "section-label section-label--row gbo-panel-label gbo-insight-label", children: [
+      /* @__PURE__ */ jsxs22("button", { type: "button", className: "gbo-insight-toggle", "aria-expanded": open, "aria-controls": bodyId, onClick: onToggle, children: [
+        /* @__PURE__ */ jsx24("span", { children: title }),
+        count !== null && count !== void 0 && count !== "" ? /* @__PURE__ */ jsx24("span", { className: "gbo-insight-count", children: count }) : null,
+        /* @__PURE__ */ jsx24(IconChevronDown, {})
+      ] }),
+      open && actions ? /* @__PURE__ */ jsx24("span", { className: "gbo-label-actions", children: actions }) : null
+    ] }),
+    open ? /* @__PURE__ */ jsx24("div", { className: "panel-card gbo-panel-box gbo-insight-body", id: bodyId, children }) : null
+  ] });
+}
+function ReloadButton({ label, onClick }) {
+  return /* @__PURE__ */ jsx24("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Reload", "aria-label": label, onClick, children: /* @__PURE__ */ jsx24(IconRefresh, {}) });
+}
+function SectionStatus({ state, missing }) {
+  if (!state || state.status === "loading" && state.data === void 0) return /* @__PURE__ */ jsx24("div", { className: "panel-empty gbo-panel-empty", children: "Loading…" });
+  if (state.status !== "error") return null;
+  if (state.kind === "missing") return /* @__PURE__ */ jsx24("div", { className: "panel-empty gbo-panel-empty gbo-insight-missing", children: missing });
+  return /* @__PURE__ */ jsx24("div", { className: "panel-empty gbo-panel-empty gbo-insight-unreachable", role: "status", title: state.detail || void 0, children: reachLine(state.kind, state.detail) });
+}
+var opened = /* @__PURE__ */ new Set();
+function useSectionOpen(id) {
+  const [open, setOpen] = React22.useState(() => opened.has(id));
+  const toggle = () => setOpen((value) => {
+    if (value) opened.delete(id);
+    else opened.add(id);
+    return !value;
+  });
+  return [open, toggle];
+}
+function useOwner(bot) {
+  const key = rowKey(bot);
+  const live = React22.useRef({ key, mounted: false });
+  live.current.key = key;
+  React22.useEffect(() => {
+    live.current.mounted = true;
+    return () => {
+      live.current.mounted = false;
+    };
+  }, []);
+  return React22.useMemo(() => ({ key, isCurrent: () => live.current.mounted && live.current.key === key }), [key]);
+}
+function keyedByBot(Body3) {
+  return function KeyedSection({ bot }) {
+    return /* @__PURE__ */ jsx24(Body3, { bot }, rowKey(bot));
+  };
+}
+
+// src/core/permissions.js
+var GLOB = /[*?[]/;
+var PATTERN_NAME = /^[a-z][a-z' ]*[a-z)]$|^[a-z][a-z' ]* \([a-z' -]+\)$/i;
+function scoped3(scope, request2) {
+  return { ...scope?.connectionId ? { connectionId: scope.connectionId } : {}, profile: scope.profile, priority: "foreground", ...request2 };
+}
+var readConfigRequest = (scope) => scoped3(scope, { path: "/api/config" });
+var writeAllowRequest = (scope, list2) => scoped3(scope, { path: "/api/config", method: "PUT", body: { config: { command_allowlist: list2 } } });
+var writeDenyRequest = (scope, list2) => scoped3(scope, { path: "/api/config", method: "PUT", body: { config: { approvals: { deny: list2 } } } });
+function listOf(raw) {
+  if (raw === void 0 || raw === null) return [];
+  if (!Array.isArray(raw) || raw.some((item) => typeof item !== "string")) return null;
+  return raw;
+}
+function permissionsFrom(config) {
+  const approvals = config && typeof config.approvals === "object" ? config.approvals : {};
+  return { allow: listOf(config?.command_allowlist), deny: listOf(approvals?.deny), mode: String(approvals?.mode || "") };
+}
+function isPatternName(entry) {
+  const text3 = String(entry || "").trim();
+  return Boolean(text3) && !GLOB.test(text3) && text3.includes(" ") && PATTERN_NAME.test(text3);
+}
+function allowLabel(entry) {
+  const text3 = String(entry || "").trim();
+  if (isPatternName(text3)) return `Any “${text3}” command (approved with Always)`;
+  if (GLOB.test(text3)) return `Commands like “${text3}”`;
+  return `The command “${text3}”`;
+}
+function denyLabel(entry) {
+  const text3 = String(entry || "").trim();
+  return GLOB.test(text3) ? `Commands like “${text3}”` : `The command “${text3}”`;
+}
+function entryTooltip(kind, entry) {
+  return kind === "allow" ? `command_allowlist entry in config.yaml: ${entry}` : `approvals.deny rule in config.yaml: ${entry}`;
+}
+function entryProblem(list2, entry) {
+  const text3 = String(entry || "").trim();
+  if (!text3) return "Type a command or pattern";
+  if (text3.length > 500) return "That is too long for one rule";
+  if (/[\r\n]/.test(text3)) return "One line per rule";
+  if ((list2 || []).includes(text3)) return "Already on the list";
+  return "";
+}
+function applyChange(list2, change) {
+  const current = Array.isArray(list2) ? list2 : [];
+  const entry = String(change?.entry || "").trim();
+  if (change?.op === "add") return current.includes(entry) ? current : [...current, entry];
+  return current.filter((item) => item !== entry);
+}
+function sameList(a2, b2) {
+  return Array.isArray(a2) && Array.isArray(b2) && a2.length === b2.length && a2.every((item, i) => item === b2[i]);
+}
+var LIST_CHANGED = "This list changed, reloaded — try again.";
+function previewArgv(profile, text3) {
+  return ["--profile", String(profile), "approvals", "test", "--json", "--", String(text3 || "").trim()];
+}
+function previewLine(output) {
+  let verdict;
+  try {
+    const raw = String(output || "");
+    verdict = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
+  } catch {
+    return "";
+  }
+  const rule = verdict?.rule ? ` (“${verdict.rule}”)` : "";
+  switch (verdict?.verdict) {
+    case "ask-approval":
+      return `Today Hermes asks before this${rule}.`;
+    case "allow":
+      return /allowlist/.test(String(verdict.detail || "")) ? "Today Hermes already runs this without asking (it is on the allowed list)." : "Today Hermes runs this without asking.";
+    case "user-deny":
+      return `Today Hermes blocks this: it matches an “Always blocked” rule${rule}.`;
+    case "hardline-deny":
+      return `Hermes always blocks this${rule}, whatever the lists say.`;
+    case "scan-incomplete-deny":
+      return "Hermes could not read the whole command, so only a person may approve it, once.";
+    default:
+      return "";
+  }
+}
+var APPLIES_NOTE = "Applies to this bot’s next command. No restart needed.";
+
+// src/core/memory.js
+var SOURCE_LABELS = Object.freeze({ memory: "About the work", profile: "About you" });
+var ARCHIVE_SKILL_DESCRIPTION = "The skill is archived and can be restored with `hermes curator restore`.";
+function scoped4(scope, request2) {
+  return { ...scope?.connectionId ? { connectionId: scope.connectionId } : {}, profile: scope.profile, priority: "foreground", ...request2 };
+}
+var memoryStatusRequest = (scope) => scoped4(scope, { path: "/api/memory" });
+var learningGraphRequest = (scope) => scoped4(scope, { path: "/api/learning/graph" });
+var nodeDetailRequest = (scope, id) => scoped4(scope, { path: `/api/learning/node?id=${encodeURIComponent(id)}` });
+var editNodeRequest = (scope, id, content) => scoped4(scope, { path: "/api/learning/node", method: "PUT", body: { content, id } });
+var deleteNodeRequest = (scope, id) => scoped4(scope, { path: "/api/learning/node", method: "DELETE", body: { id } });
+function fingerprintOf(id) {
+  const parts = String(id || "").split(":");
+  return parts.length >= 4 && parts[0] === "memory" ? parts[parts.length - 1] : "";
+}
+async function memoryFingerprint(text3) {
+  try {
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle) return "";
+    const digest = await subtle.digest("SHA-256", new TextEncoder().encode(String(text3 ?? "").trim()));
+    return [...new Uint8Array(digest)].map((b2) => b2.toString(16).padStart(2, "0")).join("").slice(0, 12);
+  } catch {
+    return "";
+  }
+}
+function plainText(text3) {
+  return String(text3 || "").replace(/^#+\s*/gm, "").replace(/(\*\*|__|`)/g, "").replace(/^\s*[-*]\s+/gm, "").replace(/\s+/g, " ").trim();
+}
+function memoryFrom(graph, status) {
+  const cards = Array.isArray(graph?.memory) ? graph.memory : [];
+  const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+  const memoryNodes = nodes.filter((node) => node?.kind === "memory");
+  const seenKeys = /* @__PURE__ */ new Map();
+  const entries = memoryNodes.map((node, i) => {
+    const fingerprint = fingerprintOf(node.id);
+    const card = cards.find((c2) => c2?.fingerprint === fingerprint && c2?.source === node.memorySource) || cards[i] || {};
+    const source = node.memorySource === "profile" ? "profile" : "memory";
+    const base4 = `${source}:${fingerprint || `at${i}`}`;
+    const n = seenKeys.get(base4) || 0;
+    seenKeys.set(base4, n + 1);
+    const key = n ? `${base4}#${n}` : base4;
+    return { id: String(node.id), key, source, fingerprint, text: plainText(card.body || node.label || ""), cut: String(card.body || "").length >= 1200 };
+  });
+  const skills = nodes.filter((node) => node?.kind === "skill" && (node.createdBy === "agent" || node.createdBy === "learn") && node.state !== "archived").map((node) => ({ id: String(node.id), name: String(node.label || node.id), by: node.createdBy, uses: Number(node.useCount) || 0, state: String(node.state || "active") }));
+  const provider = String(status?.active || "").trim();
+  return { entries, skills, provider, providerLabel: providerName(provider, status) };
+}
+function providerName(id, status) {
+  if (!id) return "";
+  const row = Array.isArray(status?.providers) ? status.providers.find((p) => p?.name === id) : null;
+  const label = String(row?.label || row?.display_name || "").trim();
+  return label || id.charAt(0).toUpperCase() + id.slice(1);
+}
+function newFingerprints(entries, seen) {
+  if (!Array.isArray(seen)) return /* @__PURE__ */ new Set();
+  const known = new Set(seen);
+  return new Set((entries || []).map((e2) => e2.fingerprint).filter((f2) => f2 && !known.has(f2)));
+}
+function seenAfter(entries, seen = []) {
+  const all = /* @__PURE__ */ new Set([...Array.isArray(seen) ? seen : [], ...(entries || []).map((e2) => e2.fingerprint).filter(Boolean)]);
+  return [...all].slice(-500);
+}
+function cleanSeenStore(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [key, list2] of Object.entries(raw)) {
+    if (!Array.isArray(list2)) continue;
+    const prints = list2.filter((item) => typeof item === "string" && /^[0-9a-f]{6,64}$/.test(item));
+    out[key] = prints.slice(-500);
+  }
+  return out;
+}
+
+// src/ui/insightActions.ts
+var insight = createStore({});
+var sectionKey = (section, bot) => `${section}|${rowKey(bot)}`;
+function put(key, next) {
+  insight.set((all) => ({ ...all, [key]: typeof next === "function" ? next(all[key]) : next }));
+}
+function scopeFor(bot) {
+  try {
+    return botScope(bot);
+  } catch (error) {
+    const refusal = new Error(String(error?.message || error));
+    refusal.code = "GBO_NO_ROUTE";
+    throw refusal;
+  }
+}
+function rest(request2) {
+  return Promise.resolve(botRest(request2));
+}
+var loads = /* @__PURE__ */ new Map();
+async function loadSection(section, bot, read, beforeShow) {
+  const key = sectionKey(section, bot);
+  const seq = (loads.get(key) || 0) + 1;
+  loads.set(key, seq);
+  put(key, (prev) => ({ ...prev?.data !== void 0 ? { data: prev.data } : {}, status: "loading" }));
+  try {
+    const data = await read(scopeFor(bot));
+    if (loads.get(key) !== seq) return;
+    beforeShow?.(data);
+    put(key, { status: "ready", data });
+  } catch (error) {
+    if (loads.get(key) !== seq) return;
+    put(key, { status: "error", kind: restErrorKind(error), detail: restDetail(error) });
+  }
+}
+function noteSection(section, bot, note) {
+  put(sectionKey(section, bot), (prev) => ({ ...prev || { status: "ready" }, note }));
+}
+var loadTriggers = (bot) => loadSection("triggers", bot, async (scope) => triggersFrom(await rest(listTriggersRequest(scope))));
+async function createTrigger(bot, form) {
+  const scope = scopeFor(bot);
+  const listed = triggersFrom(await rest(listTriggersRequest(scope)));
+  if (triggerNameTaken(listed.routes, form?.name)) {
+    void loadTriggers(bot);
+    const taken = new Error(triggerExistsMessage(form?.name));
+    taken.code = "GBO_TRIGGER_EXISTS";
+    throw taken;
+  }
+  const answer = await rest(createTriggerRequest(scope, form));
+  void loadTriggers(bot);
+  return { secret: String(answer?.secret || ""), url: String(answer?.url || ""), name: String(answer?.name || "") };
+}
+async function setTriggerEnabled(bot, name, enabled) {
+  const key = sectionKey("triggers", bot);
+  put(key, (prev) => prev?.data ? { ...prev, data: { ...prev.data, routes: prev.data.routes.map((r) => r.name === name ? { ...r, enabled } : r) } } : prev);
+  try {
+    await rest(toggleTriggerRequest(scopeFor(bot), name, enabled));
+  } finally {
+    void loadTriggers(bot);
+  }
+}
+async function deleteTrigger(bot, name) {
+  await rest(deleteTriggerRequest(scopeFor(bot), name));
+  void loadTriggers(bot);
+}
+var WEBHOOKS_ON_NOTE = "Webhooks are on in this bot’s config. Hermes was not restarted: the receiver starts the next time this bot’s gateway starts.";
+async function turnOnWebhooks(bot) {
+  await rest(turnOnWebhooksRequest(scopeFor(bot)));
+  await loadTriggers(bot);
+  noteSection("triggers", bot, WEBHOOKS_ON_NOTE);
+}
+var loadPermissions = (bot) => loadSection("permissions", bot, async (scope) => permissionsFrom(await rest(readConfigRequest(scope))));
+var permissionQueues = /* @__PURE__ */ new Map();
+function changePermission(bot, kind, op, entry) {
+  const owner = rowKey(bot);
+  const shown = insight.get()[sectionKey("permissions", bot)]?.data?.[kind];
+  const snapshot = Array.isArray(shown) ? [...shown] : null;
+  const run = async () => {
+    const scope = scopeFor(bot);
+    const fresh = permissionsFrom(await rest(readConfigRequest(scope)));
+    const current = kind === "allow" ? fresh.allow : fresh.deny;
+    if (current === null) throw new Error("This list is not in a form the override can edit. Use Hermes → Settings → Safety.");
+    if (!snapshot || !sameList(current, snapshot)) {
+      await loadPermissions(bot);
+      throw new Error(LIST_CHANGED);
+    }
+    const next = applyChange(current, { op, entry });
+    await rest(kind === "allow" ? writeAllowRequest(scope, next) : writeDenyRequest(scope, next));
+    await loadPermissions(bot);
+    noteSection("permissions", bot, APPLIES_NOTE);
+  };
+  const result = (permissionQueues.get(owner) || Promise.resolve()).then(run);
+  const tail = result.catch(() => void 0);
+  permissionQueues.set(owner, tail);
+  void tail.then(() => {
+    if (permissionQueues.get(owner) === tail) permissionQueues.delete(owner);
+  });
+  return result;
+}
+async function previewPermission(bot, text3) {
+  const scope = scopeFor(bot);
+  try {
+    const result = await request(bot, "cli.exec", { argv: previewArgv(scope.profile, text3), timeout: 60 });
+    if (result?.blocked) return "";
+    return previewLine(result?.output);
+  } catch {
+    return "";
+  }
+}
+var MEMORY_SEEN_KEY = "memorySeen";
+var loadMemory = (bot, beforeShow) => loadSection(
+  "memory",
+  bot,
+  async (scope) => {
+    const [graph, status] = await Promise.all([rest(learningGraphRequest(scope)), rest(memoryStatusRequest(scope)).catch(() => null)]);
+    return memoryFrom(graph, status);
+  },
+  beforeShow
+);
+function memorySeen(bot) {
+  const all = cleanSeenStore(pluginStorage.get(MEMORY_SEEN_KEY, {}));
+  return Object.prototype.hasOwnProperty.call(all, rowKey(bot)) ? all[rowKey(bot)] : null;
+}
+function setMemorySeen(bot, fingerprints) {
+  const all = cleanSeenStore(pluginStorage.get(MEMORY_SEEN_KEY, {}));
+  pluginStorage.set(MEMORY_SEEN_KEY, cleanSeenStore({ ...all, [rowKey(bot)]: fingerprints }));
+}
+async function memoryNodeText(bot, id) {
+  const answer = await rest(nodeDetailRequest(scopeFor(bot), id));
+  return String(answer?.content ?? "");
+}
+async function editMemoryEntry(bot, id, content, { onWritten } = {}) {
+  await rest(editNodeRequest(scopeFor(bot), id, content));
+  onWritten?.();
+  const edited = await memoryFingerprint(content);
+  await loadMemory(bot, (data) => {
+    const seen = memorySeen(bot);
+    if (!edited || seen === null) return;
+    if (!(data?.entries || []).some((e2) => e2.fingerprint === edited)) return;
+    if (!seen.includes(edited)) setMemorySeen(bot, [...seen, edited]);
+  });
+}
+async function deleteMemoryNode(bot, id) {
+  await rest(deleteNodeRequest(scopeFor(bot), id));
+  await loadMemory(bot);
+}
+
+// src/ui/Triggers.tsx
+import { Fragment as Fragment14, jsx as jsx25, jsxs as jsxs23 } from "react/jsx-runtime";
+var MANAGE_IN_HERMES = "This bot’s Hermes has no webhooks API here. Manage in Hermes → Webhooks.";
+function CopyButton({ text: text3, label }) {
+  const [done, setDone] = React23.useState(false);
+  return /* @__PURE__ */ jsx25(
+    "button",
+    {
+      type: "button",
+      className: "icon-btn icon-btn--plain gbo-copy-btn",
+      title: done ? "Copied" : label,
+      "aria-label": label,
+      onClick: () => void copyText(text3).then((ok) => setDone(ok)),
+      children: /* @__PURE__ */ jsx25(IconCopy, {})
+    }
+  );
+}
+function CreateForm({ bot, routes, onCreated, onCancel }) {
+  const owner = useOwner(bot);
+  const [form, setForm] = React23.useState(emptyTriggerForm);
+  const [busy, setBusy] = React23.useState(false);
+  const [error, setError] = React23.useState("");
+  const set = (patch) => setForm((f2) => ({ ...f2, ...patch }));
+  const submit = async () => {
+    const problem = triggerFormProblem(form, routes);
+    if (problem) return setError(problem);
+    setBusy(true);
+    setError("");
+    try {
+      const made = await createTrigger(bot, form);
+      if (owner.isCurrent()) onCreated({ ...made, owner: owner.key });
+    } catch (err2) {
+      if (owner.isCurrent()) setError(err2?.code === "GBO_TRIGGER_EXISTS" ? String(err2.message) : `Failed to create: ${restDetail(err2)}`);
+    } finally {
+      if (owner.isCurrent()) setBusy(false);
+    }
+  };
+  return /* @__PURE__ */ jsxs23(
+    "form",
+    {
+      className: "gbo-insight-form",
+      onSubmit: (event) => {
+        event.preventDefault();
+        void submit();
+      },
+      children: [
+        /* @__PURE__ */ jsx25(Field, { label: "Name", children: /* @__PURE__ */ jsx25("input", { className: "gbo-input", value: form.name, placeholder: "e.g. github-push", onChange: (e2) => set({ name: e2.target.value }) }) }),
+        /* @__PURE__ */ jsx25(Field, { label: "Prompt", children: /* @__PURE__ */ jsx25("textarea", { className: "gbo-textarea", value: form.prompt, placeholder: "Instructions for the agent when this webhook fires (optional)", onChange: (e2) => set({ prompt: e2.target.value }) }) }),
+        /* @__PURE__ */ jsx25(Field, { label: "Description", children: /* @__PURE__ */ jsx25("input", { className: "gbo-input", value: form.description, placeholder: "What this webhook does (optional)", onChange: (e2) => set({ description: e2.target.value }) }) }),
+        /* @__PURE__ */ jsx25(Field, { label: "Events", children: /* @__PURE__ */ jsx25("input", { className: "gbo-input", value: form.events, placeholder: "comma-separated, leave empty for all", onChange: (e2) => set({ events: e2.target.value }) }) }),
+        /* @__PURE__ */ jsx25(Field, { label: "Skills", children: /* @__PURE__ */ jsx25("input", { className: "gbo-input", value: form.skills, placeholder: "comma-separated skill names (optional)", onChange: (e2) => set({ skills: e2.target.value }) }) }),
+        /* @__PURE__ */ jsx25(Field, { label: "Deliver to", children: /* @__PURE__ */ jsx25(Select, { label: "Deliver to", value: form.deliver, options: DELIVER_OPTIONS.map((o) => [o, DELIVER_LABELS[o]]), onChange: (deliver) => set({ deliver }) }) }),
+        /* @__PURE__ */ jsx25(Check, { checked: form.deliverOnly, onChange: (deliverOnly) => set({ deliverOnly }), children: "Deliver payload only" }),
+        /* @__PURE__ */ jsx25(Field, { label: "Signature", hint: "The only signature scheme this route accepts. GitHub, GitLab and Linear deliveries need their own pin.", children: /* @__PURE__ */ jsx25(Select, { label: "Signature", value: form.signature, options: SIGNATURE_OPTIONS.map((o) => [o, SIGNATURE_LABELS[o]]), onChange: (signature) => set({ signature }) }) }),
+        error ? /* @__PURE__ */ jsx25("div", { className: "gbo-form-error", children: error }) : null,
+        /* @__PURE__ */ jsxs23("div", { className: "gbo-insight-form-actions", children: [
+          /* @__PURE__ */ jsx25("button", { type: "button", className: "gbo-btn is-ghost is-small", disabled: busy, onClick: onCancel, children: "Cancel" }),
+          /* @__PURE__ */ jsx25("button", { type: "submit", className: "gbo-btn is-primary is-small", disabled: busy, children: busy ? "Creating…" : "Create" })
+        ] })
+      ]
+    }
+  );
+}
+var TriggersSection = keyedByBot(TriggersBody);
+function TriggersBody({ bot }) {
+  const owner = useOwner(bot);
+  const key = rowKey(bot);
+  const state = useStore(insight)[sectionKey("triggers", bot)];
+  const [open, toggle] = useSectionOpen("triggers");
+  const [creating, setCreating] = React23.useState(false);
+  const [made, setMade] = React23.useState(null);
+  const [removing, setRemoving] = React23.useState(null);
+  const [turningOn, setTurningOn] = React23.useState(false);
+  const [error, setError] = React23.useState("");
+  React23.useEffect(() => {
+    setCreating(false);
+    setMade(null);
+    setRemoving(null);
+    setError("");
+    void loadTriggers(bot);
+  }, [key]);
+  const data = state?.data;
+  const routes = data?.routes || [];
+  const count = state?.status === "error" ? null : data ? routes.length : null;
+  const shownSecret = made && made.owner === key ? made : null;
+  const confirming = removing && removing.owner === key ? removing : null;
+  return /* @__PURE__ */ jsxs23(
+    InsightSection,
+    {
+      id: "triggers",
+      title: "Triggers",
+      count,
+      open,
+      onToggle: toggle,
+      actions: /* @__PURE__ */ jsxs23(Fragment14, { children: [
+        data?.platformOn ? /* @__PURE__ */ jsx25("button", { type: "button", className: "icon-btn icon-btn--plain", title: "New trigger", "aria-label": "New trigger", onClick: () => setCreating(true), children: /* @__PURE__ */ jsx25(IconPlus, {}) }) : null,
+        /* @__PURE__ */ jsx25(ReloadButton, { label: "Reload triggers", onClick: () => void loadTriggers(bot) })
+      ] }),
+      children: [
+        /* @__PURE__ */ jsx25(SectionStatus, { state, missing: MANAGE_IN_HERMES }),
+        shownSecret ? /* @__PURE__ */ jsxs23("div", { className: "gbo-insight-secret", role: "status", children: [
+          /* @__PURE__ */ jsxs23("div", { className: "gbo-insight-secret-title", children: [
+            "“",
+            shownSecret.name,
+            "” is ready. Copy its signing secret now: it is shown only once."
+          ] }),
+          /* @__PURE__ */ jsxs23("div", { className: "gbo-insight-kv", children: [
+            /* @__PURE__ */ jsx25("span", { className: "gbo-insight-k", children: "Secret" }),
+            /* @__PURE__ */ jsx25("code", { className: "gbo-insight-v", children: shownSecret.secret }),
+            /* @__PURE__ */ jsx25(CopyButton, { text: shownSecret.secret, label: "Copy secret" })
+          ] }),
+          shownSecret.url ? /* @__PURE__ */ jsxs23("div", { className: "gbo-insight-kv", children: [
+            /* @__PURE__ */ jsx25("span", { className: "gbo-insight-k", children: "URL" }),
+            /* @__PURE__ */ jsx25("code", { className: "gbo-insight-v", children: shownSecret.url }),
+            /* @__PURE__ */ jsx25(CopyButton, { text: shownSecret.url, label: "Copy URL" })
+          ] }) : null,
+          /* @__PURE__ */ jsx25("button", { type: "button", className: "gbo-btn is-small", onClick: () => setMade(null), children: "Done" })
+        ] }) : null,
+        data && !data.platformOn ? /* @__PURE__ */ jsxs23("div", { className: "gbo-insight-needs", children: [
+          /* @__PURE__ */ jsx25("span", { children: "Webhooks are off for this bot. Turning them on changes its config only; the receiver starts the next time this bot’s gateway starts." }),
+          /* @__PURE__ */ jsx25(
+            "button",
+            {
+              type: "button",
+              className: "gbo-btn is-small",
+              disabled: turningOn,
+              onClick: () => {
+                setTurningOn(true);
+                setError("");
+                turnOnWebhooks(bot).catch((err2) => owner.isCurrent() && setError(`Could not turn webhooks on: ${restDetail(err2)}`)).finally(() => owner.isCurrent() && setTurningOn(false));
+              },
+              children: turningOn ? "Turning on…" : "Turn on"
+            }
+          )
+        ] }) : null,
+        state?.note ? /* @__PURE__ */ jsx25("div", { className: "gbo-insight-note", children: state.note }) : null,
+        error ? /* @__PURE__ */ jsx25("div", { className: "gbo-form-error", children: error }) : null,
+        creating && data?.platformOn ? /* @__PURE__ */ jsx25(
+          CreateForm,
+          {
+            bot,
+            routes,
+            onCancel: () => setCreating(false),
+            onCreated: (result) => {
+              setCreating(false);
+              setMade(result);
+            }
+          }
+        ) : null,
+        data && data.platformOn && !routes.length && !creating ? /* @__PURE__ */ jsx25("div", { className: "panel-empty gbo-panel-empty", children: "No triggers yet." }) : null,
+        routes.map((route) => /* @__PURE__ */ jsxs23("div", { className: "panel-row gbo-insight-row gbo-trigger", title: route.description || route.name, children: [
+          /* @__PURE__ */ jsx25("span", { className: "panel-row__icon", children: /* @__PURE__ */ jsx25(IconBolt, {}) }),
+          /* @__PURE__ */ jsxs23("span", { className: "panel-row__text", children: [
+            /* @__PURE__ */ jsx25("span", { className: "panel-row__title", children: route.name }),
+            /* @__PURE__ */ jsx25("span", { className: "panel-row__sub", children: route.source }),
+            /* @__PURE__ */ jsx25("span", { className: "panel-row__sub", title: route.runs, children: route.runs }),
+            route.made ? /* @__PURE__ */ jsx25("span", { className: "panel-row__meta", children: route.made }) : null
+          ] }),
+          /* @__PURE__ */ jsxs23("span", { className: "gbo-job-actions", children: [
+            route.url ? /* @__PURE__ */ jsx25(CopyButton, { text: route.url, label: `Copy ${route.name}’s URL` }) : null,
+            /* @__PURE__ */ jsx25("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Delete", "aria-label": `Delete ${route.name}`, onClick: () => setRemoving({ name: route.name, owner: key }), children: /* @__PURE__ */ jsx25(IconTrash, {}) })
+          ] }),
+          /* @__PURE__ */ jsx25(
+            "button",
+            {
+              type: "button",
+              role: "switch",
+              className: `toggle gbo-switch${route.enabled ? " is-on" : ""}`,
+              "aria-checked": route.enabled,
+              "aria-label": `${route.enabled ? "Turn off" : "Turn on"} ${route.name}`,
+              onClick: () => void setTriggerEnabled(bot, route.name, !route.enabled).catch((err2) => owner.isCurrent() && setError(`Could not turn ${route.name} ${route.enabled ? "off" : "on"}: ${restDetail(err2)}`)),
+              children: /* @__PURE__ */ jsx25("span", { className: "toggle__knob" })
+            }
+          )
+        ] }, route.name)),
+        /* @__PURE__ */ jsx25(
+          Confirm,
+          {
+            open: Boolean(confirming),
+            title: `Delete the trigger “${confirming?.name || ""}”?`,
+            description: "Anything that still calls its URL will get an error. This can’t be undone.",
+            confirmLabel: "Delete",
+            destructive: true,
+            onClose: () => setRemoving(null),
+            onConfirm: async () => {
+              if (!confirming || confirming.owner !== key || !owner.isCurrent()) return;
+              try {
+                await deleteTrigger(bot, confirming.name);
+              } catch (err2) {
+                throw new Error(restDetail(err2));
+              }
+            }
+          }
+        )
+      ]
+    }
+  );
+}
+
+// src/ui/Permissions.tsx
+import * as React24 from "react";
+import { Fragment as Fragment15, jsx as jsx26, jsxs as jsxs24 } from "react/jsx-runtime";
+var MANAGE_IN_HERMES2 = "This bot’s Hermes has no config API here. Manage in Hermes → Settings → Safety.";
+var COPY2 = {
+  allow: {
+    title: "Allowed without asking",
+    empty: "Nothing yet. An “Always” answer to an approval adds one here.",
+    hint: "Only matters in Manual or Smart mode.",
+    placeholder: "e.g. npm install or podman *",
+    label: allowLabel
+  },
+  deny: {
+    title: "Always blocked",
+    empty: "Nothing is blocked beyond Hermes’s own safety rules.",
+    hint: "Blocked in every mode, even Off.",
+    placeholder: "e.g. git push --force*",
+    label: denyLabel
+  }
+};
+function AddRow({ bot, kind, list: list2, pending, track, onDone }) {
+  const owner = useOwner(bot);
+  const [text3, setText] = React24.useState("");
+  const [preview, setPreview] = React24.useState("");
+  const [checking, setChecking] = React24.useState(false);
+  const [busy, setBusy] = React24.useState(false);
+  const [error, setError] = React24.useState("");
+  const trimmed = text3.trim();
+  const label = trimmed ? COPY2[kind].label(trimmed) : "";
+  return /* @__PURE__ */ jsxs24(
+    "form",
+    {
+      className: "gbo-insight-form gbo-perm-add",
+      onSubmit: (event) => {
+        event.preventDefault();
+        const problem = entryProblem(list2, trimmed);
+        if (problem) return setError(problem);
+        if (pending) return;
+        setBusy(true);
+        setError("");
+        track(() => changePermission(bot, kind, "add", trimmed)).then(() => owner.isCurrent() && onDone()).catch((err2) => owner.isCurrent() && setError(restDetail(err2))).finally(() => owner.isCurrent() && setBusy(false));
+      },
+      children: [
+        /* @__PURE__ */ jsx26(
+          "input",
+          {
+            className: "gbo-input",
+            "aria-label": `Add to ${COPY2[kind].title}`,
+            value: text3,
+            placeholder: COPY2[kind].placeholder,
+            onChange: (event) => {
+              setText(event.target.value);
+              setPreview("");
+              setError("");
+            }
+          }
+        ),
+        label ? /* @__PURE__ */ jsxs24("div", { className: "gbo-perm-preview", children: [
+          "Shows as: ",
+          label
+        ] }) : null,
+        preview ? /* @__PURE__ */ jsx26("div", { className: "gbo-perm-preview is-hermes", children: preview }) : null,
+        error ? /* @__PURE__ */ jsx26("div", { className: "gbo-form-error", children: error }) : null,
+        /* @__PURE__ */ jsxs24("div", { className: "gbo-insight-form-actions", children: [
+          /* @__PURE__ */ jsx26(
+            "button",
+            {
+              type: "button",
+              className: "gbo-btn is-ghost is-small",
+              disabled: !trimmed || checking,
+              title: "Ask Hermes what it does with this command today (a dry run: nothing runs or is saved)",
+              onClick: () => {
+                setChecking(true);
+                void previewPermission(bot, trimmed).then((line) => owner.isCurrent() && setPreview(line || "Hermes could not say for this bot.")).finally(() => owner.isCurrent() && setChecking(false));
+              },
+              children: checking ? "Checking…" : "Check"
+            }
+          ),
+          /* @__PURE__ */ jsx26("button", { type: "button", className: "gbo-btn is-ghost is-small", disabled: busy, onClick: onDone, children: "Cancel" }),
+          /* @__PURE__ */ jsx26("button", { type: "submit", className: "gbo-btn is-primary is-small", disabled: busy || pending || !trimmed, children: busy ? "Adding…" : "Add" })
+        ] })
+      ]
+    }
+  );
+}
+function ListBlock({ bot, kind, list: list2, pending, track }) {
+  const owner = useOwner(bot);
+  const [adding, setAdding] = React24.useState(false);
+  const [error, setError] = React24.useState("");
+  const [removing, setRemoving] = React24.useState(null);
+  const copy = COPY2[kind];
+  return /* @__PURE__ */ jsxs24("div", { className: `gbo-perm-list is-${kind}`, role: "group", "aria-label": copy.title, children: [
+    /* @__PURE__ */ jsxs24("div", { className: "gbo-perm-head", children: [
+      /* @__PURE__ */ jsx26("span", { className: "gbo-perm-title", children: copy.title }),
+      list2 !== null && !adding ? /* @__PURE__ */ jsx26("button", { type: "button", className: "icon-btn icon-btn--plain", title: `Add to ${copy.title}`, "aria-label": `Add to ${copy.title}`, onClick: () => setAdding(true), children: /* @__PURE__ */ jsx26(IconPlus, {}) }) : null
+    ] }),
+    /* @__PURE__ */ jsx26("div", { className: "gbo-perm-hint", children: copy.hint }),
+    list2 === null ? /* @__PURE__ */ jsx26("div", { className: "panel-empty gbo-panel-empty", children: "This list is not in a form the override can edit. Use Hermes → Settings → Safety." }) : null,
+    list2 && !list2.length && !adding ? /* @__PURE__ */ jsx26("div", { className: "panel-empty gbo-panel-empty", children: copy.empty }) : null,
+    (list2 || []).map((entry) => /* @__PURE__ */ jsxs24("div", { className: "panel-row gbo-insight-row gbo-perm-row", title: entryTooltip(kind, entry), children: [
+      /* @__PURE__ */ jsx26("span", { className: "panel-row__text", children: /* @__PURE__ */ jsx26("span", { className: "panel-row__title gbo-perm-label", children: copy.label(entry) }) }),
+      /* @__PURE__ */ jsx26("span", { className: "gbo-job-actions", children: /* @__PURE__ */ jsx26(
+        "button",
+        {
+          type: "button",
+          className: "icon-btn icon-btn--plain",
+          title: "Remove",
+          "aria-label": `Remove ${copy.label(entry)}`,
+          disabled: pending || removing === entry,
+          onClick: () => {
+            if (pending) return;
+            setRemoving(entry);
+            setError("");
+            track(() => changePermission(bot, kind, "remove", entry)).catch((err2) => owner.isCurrent() && setError(restDetail(err2))).finally(() => owner.isCurrent() && setRemoving(null));
+          },
+          children: /* @__PURE__ */ jsx26(IconX, {})
+        }
+      ) })
+    ] }, entry)),
+    error ? /* @__PURE__ */ jsx26("div", { className: "gbo-form-error", children: error }) : null,
+    adding && list2 !== null ? /* @__PURE__ */ jsx26(AddRow, { bot, kind, list: list2, pending, track, onDone: () => setAdding(false) }) : null
+  ] });
+}
+var PermissionsSection = keyedByBot(PermissionsBody);
+function PermissionsBody({ bot }) {
+  const owner = useOwner(bot);
+  const key = rowKey(bot);
+  const state = useStore(insight)[sectionKey("permissions", bot)];
+  const [open, toggle] = useSectionOpen("permissions");
+  const [pending, setPending] = React24.useState(false);
+  const track = (work) => {
+    setPending(true);
+    return work().finally(() => owner.isCurrent() && setPending(false));
+  };
+  React24.useEffect(() => {
+    void loadPermissions(bot);
+  }, [key]);
+  const data = state?.data;
+  const count = state?.status === "error" || !data ? null : (data.allow?.length || 0) + (data.deny?.length || 0);
+  return /* @__PURE__ */ jsxs24(InsightSection, { id: "permissions", title: "Permissions", count, open, onToggle: toggle, actions: /* @__PURE__ */ jsx26(ReloadButton, { label: "Reload permissions", onClick: () => void loadPermissions(bot) }), children: [
+    /* @__PURE__ */ jsx26(SectionStatus, { state, missing: MANAGE_IN_HERMES2 }),
+    data ? /* @__PURE__ */ jsxs24(Fragment15, { children: [
+      /* @__PURE__ */ jsx26(ListBlock, { bot, kind: "allow", list: data.allow, pending, track }, `allow-${key}`),
+      /* @__PURE__ */ jsx26(ListBlock, { bot, kind: "deny", list: data.deny, pending, track }, `deny-${key}`)
+    ] }) : null,
+    state?.note ? /* @__PURE__ */ jsx26("div", { className: "gbo-insight-note", children: state.note }) : null
+  ] });
+}
+
+// src/ui/Memory.tsx
+import * as React25 from "react";
+import { jsx as jsx27, jsxs as jsxs25 } from "react/jsx-runtime";
+var MANAGE_IN_HERMES3 = "This bot’s Hermes has no memory API here. Manage it in Hermes → Agent settings → Memory.";
+function EntryRow({
+  bot,
+  entry,
+  isNew,
+  onKeep,
+  draft,
+  onDraft
+}) {
+  const owner = useOwner(bot);
+  const [busy, setBusy] = React25.useState(false);
+  const [error, setError] = React25.useState("");
+  const [forgetting, setForgetting] = React25.useState(false);
+  if (draft !== null) {
+    return /* @__PURE__ */ jsxs25(
+      "form",
+      {
+        className: "gbo-insight-form gbo-memory-edit",
+        onSubmit: (event) => {
+          event.preventDefault();
+          if (!draft.trim()) return setError("An entry can’t be empty. Use Forget instead.");
+          setBusy(true);
+          setError("");
+          editMemoryEntry(bot, entry.id, draft.trim(), { onWritten: () => owner.isCurrent() && onDraft(null) }).catch((err2) => owner.isCurrent() && setError(restDetail(err2))).finally(() => owner.isCurrent() && setBusy(false));
+        },
+        children: [
+          /* @__PURE__ */ jsx27("textarea", { className: "gbo-textarea", "aria-label": "Edit memory entry", value: draft, onChange: (event) => onDraft(event.target.value) }),
+          error ? /* @__PURE__ */ jsx27("div", { className: "gbo-form-error", children: error }) : null,
+          /* @__PURE__ */ jsxs25("div", { className: "gbo-insight-form-actions", children: [
+            /* @__PURE__ */ jsx27("button", { type: "button", className: "gbo-btn is-ghost is-small", disabled: busy, onClick: () => onDraft(null), children: "Cancel" }),
+            /* @__PURE__ */ jsx27("button", { type: "submit", className: "gbo-btn is-primary is-small", disabled: busy, children: busy ? "Saving…" : "Save" })
+          ] })
+        ]
+      }
+    );
+  }
+  return /* @__PURE__ */ jsxs25("div", { className: `panel-row gbo-insight-row gbo-memory-row${isNew ? " is-new" : ""}`, children: [
+    /* @__PURE__ */ jsxs25("span", { className: "panel-row__text", children: [
+      /* @__PURE__ */ jsxs25("span", { className: "gbo-memory-text", children: [
+        isNew ? /* @__PURE__ */ jsx27("span", { className: "gbo-memory-new", children: "NEW" }) : null,
+        entry.text
+      ] }),
+      error ? /* @__PURE__ */ jsx27("span", { className: "panel-row__sub gbo-job-error", children: error }) : null
+    ] }),
+    /* @__PURE__ */ jsxs25("span", { className: "gbo-job-actions", children: [
+      isNew ? /* @__PURE__ */ jsx27("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Keep", "aria-label": "Keep (clear NEW)", onClick: onKeep, children: /* @__PURE__ */ jsx27(IconCheck, {}) }) : null,
+      /* @__PURE__ */ jsx27(
+        "button",
+        {
+          type: "button",
+          className: "icon-btn icon-btn--plain",
+          title: "Edit",
+          "aria-label": "Edit this entry",
+          disabled: busy,
+          onClick: () => {
+            setBusy(true);
+            setError("");
+            memoryNodeText(bot, entry.id).then((text3) => owner.isCurrent() && onDraft(text3)).catch((err2) => owner.isCurrent() && setError(restDetail(err2))).finally(() => owner.isCurrent() && setBusy(false));
+          },
+          children: /* @__PURE__ */ jsx27(IconEdit, {})
+        }
+      ),
+      /* @__PURE__ */ jsx27("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Forget", "aria-label": "Forget this entry", onClick: () => setForgetting(true), children: /* @__PURE__ */ jsx27(IconTrash, {}) })
+    ] }),
+    /* @__PURE__ */ jsx27(
+      Confirm,
+      {
+        open: forgetting,
+        title: "Forget this?",
+        description: "The bot stops knowing it from its next message. This can’t be undone.",
+        confirmLabel: "Forget",
+        destructive: true,
+        onClose: () => setForgetting(false),
+        onConfirm: async () => {
+          if (!owner.isCurrent()) return;
+          try {
+            await deleteMemoryNode(bot, entry.id);
+          } catch (err2) {
+            throw new Error(restDetail(err2));
+          }
+        }
+      }
+    )
+  ] });
+}
+var SAVE_AS_NEW_PREFIX = "Please remember this: ";
+var ORPHAN_NOTE = "This memory changed or was removed. Save your text as a new memory, or discard it.";
+function OrphanDraft({ bot, draft, onDraft }) {
+  const [error, setError] = React25.useState("");
+  return /* @__PURE__ */ jsxs25(
+    "form",
+    {
+      className: "gbo-insight-form gbo-memory-edit is-orphan",
+      onSubmit: (event) => {
+        event.preventDefault();
+        const text3 = draft.text.trim();
+        if (!text3) return setError("There’s nothing to save. Discard it instead.");
+        draftTexts.recover(draftOwnerKey(bot), `${SAVE_AS_NEW_PREFIX}${text3}`, "From Memory: send this and the bot saves it as a new memory.");
+        onDraft(null);
+      },
+      children: [
+        /* @__PURE__ */ jsx27("div", { className: "gbo-insight-note gbo-memory-orphan", role: "status", children: ORPHAN_NOTE }),
+        /* @__PURE__ */ jsx27("textarea", { className: "gbo-textarea", "aria-label": "Your unsaved memory text", value: draft.text, onChange: (event) => onDraft(event.target.value) }),
+        error ? /* @__PURE__ */ jsx27("div", { className: "gbo-form-error", children: error }) : null,
+        /* @__PURE__ */ jsxs25("div", { className: "gbo-insight-form-actions", children: [
+          /* @__PURE__ */ jsx27("button", { type: "button", className: "gbo-btn is-ghost is-small", onClick: () => onDraft(null), children: "Discard" }),
+          /* @__PURE__ */ jsx27("button", { type: "submit", className: "gbo-btn is-primary is-small", title: "Puts “Please remember this: …” in this bot’s message box for you to send", children: "Save as new…" })
+        ] })
+      ]
+    }
+  );
+}
+function SkillRow({ bot, skill }) {
+  const owner = useOwner(bot);
+  const [text3, setText] = React25.useState(null);
+  const [archiving, setArchiving] = React25.useState(false);
+  const [error, setError] = React25.useState("");
+  const how = skill.by === "learn" ? "Taught with /learn" : "Learned on its own";
+  const uses = skill.uses === 1 ? "used once" : skill.uses ? `used ${skill.uses} times` : "not used yet";
+  return /* @__PURE__ */ jsxs25("div", { className: "gbo-memory-skill", children: [
+    /* @__PURE__ */ jsxs25("div", { className: "panel-row gbo-insight-row", children: [
+      /* @__PURE__ */ jsx27("span", { className: "panel-row__icon", children: /* @__PURE__ */ jsx27(IconSpark, {}) }),
+      /* @__PURE__ */ jsxs25("span", { className: "panel-row__text", children: [
+        /* @__PURE__ */ jsx27("span", { className: "panel-row__title", children: skill.name }),
+        /* @__PURE__ */ jsxs25("span", { className: "panel-row__sub", children: [
+          how,
+          " · ",
+          uses
+        ] }),
+        error ? /* @__PURE__ */ jsx27("span", { className: "panel-row__sub gbo-job-error", children: error }) : null
+      ] }),
+      /* @__PURE__ */ jsxs25("span", { className: "gbo-job-actions", children: [
+        /* @__PURE__ */ jsx27(
+          "button",
+          {
+            type: "button",
+            className: "gbo-link-btn",
+            onClick: () => {
+              if (text3 !== null) return setText(null);
+              setError("");
+              memoryNodeText(bot, skill.id).then((body) => owner.isCurrent() && setText(body)).catch((err2) => owner.isCurrent() && setError(restDetail(err2)));
+            },
+            children: text3 !== null ? "Hide" : "View"
+          }
+        ),
+        /* @__PURE__ */ jsx27("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Archive", "aria-label": `Archive ${skill.name}`, onClick: () => setArchiving(true), children: /* @__PURE__ */ jsx27(IconTrash, {}) })
+      ] })
+    ] }),
+    text3 !== null ? /* @__PURE__ */ jsx27("pre", { className: "gbo-memory-skill-text", children: text3 }) : null,
+    /* @__PURE__ */ jsx27(
+      Confirm,
+      {
+        open: archiving,
+        title: `Archive the skill “${skill.name}”?`,
+        description: ARCHIVE_SKILL_DESCRIPTION,
+        confirmLabel: "Archive",
+        destructive: true,
+        onClose: () => setArchiving(false),
+        onConfirm: async () => {
+          if (!owner.isCurrent()) return;
+          try {
+            await deleteMemoryNode(bot, skill.id);
+          } catch (err2) {
+            throw new Error(restDetail(err2));
+          }
+        }
+      }
+    )
+  ] });
+}
+var MemorySection = keyedByBot(MemoryBody);
+function MemoryBody({ bot }) {
+  const state = useStore(insight)[sectionKey("memory", bot)];
+  const [open, toggle] = useSectionOpen("memory");
+  const [look, setLook] = React25.useState(null);
+  const mounted = React25.useRef(false);
+  React25.useEffect(() => {
+    if (!mounted.current || open) void loadMemory(bot);
+    mounted.current = true;
+    if (!open) setLook(null);
+  }, [open]);
+  const data = state?.data;
+  const entries = data?.entries || [];
+  const skills = data?.skills || [];
+  const loaded = state?.status === "ready" && Boolean(data);
+  React25.useEffect(() => {
+    if (!open || !loaded) return;
+    const seen = memorySeen(bot);
+    const added = newFingerprints(entries, seen);
+    setLook((current) => current ? /* @__PURE__ */ new Set([...current, ...added]) : added);
+    setMemorySeen(bot, seenAfter(entries, seen || []));
+  }, [open, loaded, data]);
+  const shownNew = look || newFingerprints(entries, memorySeen(bot));
+  const newCount = entries.filter((e2) => shownNew.has(e2.fingerprint)).length;
+  const count = !loaded ? null : newCount ? `${entries.length} · ${newCount} new` : entries.length;
+  const [drafts, setDrafts] = React25.useState({});
+  const setDraft = (entry) => (text3) => setDrafts((current) => {
+    const next = { ...current };
+    if (text3 === null) delete next[entry.key];
+    else next[entry.key] = { key: entry.key, source: entry.source, text: text3 };
+    return next;
+  });
+  const liveKeys = new Set(entries.map((e2) => e2.key));
+  const orphans = data ? Object.values(drafts).filter((d2) => !liveKeys.has(d2.key)) : [];
+  const keep = (fingerprint) => setLook((current) => {
+    const set = new Set(current || []);
+    set.delete(fingerprint);
+    return set;
+  });
+  return /* @__PURE__ */ jsxs25(InsightSection, { id: "memory", title: "Memory", count, open, onToggle: toggle, actions: /* @__PURE__ */ jsx27(ReloadButton, { label: "Reload memory", onClick: () => void loadMemory(bot) }), children: [
+    /* @__PURE__ */ jsx27(SectionStatus, { state, missing: MANAGE_IN_HERMES3 }),
+    data?.provider ? /* @__PURE__ */ jsxs25("div", { className: "gbo-insight-note", children: [
+      "This bot uses ",
+      data.providerLabel || data.provider,
+      " for memory too; manage that there."
+    ] }) : null,
+    data ? ["memory", "profile"].map((source) => {
+      const list2 = entries.filter((e2) => e2.source === source);
+      return /* @__PURE__ */ jsxs25("div", { className: "gbo-perm-list gbo-memory-list", role: "group", "aria-label": SOURCE_LABELS[source], children: [
+        /* @__PURE__ */ jsx27("div", { className: "gbo-perm-head", children: /* @__PURE__ */ jsx27("span", { className: "gbo-perm-title", children: SOURCE_LABELS[source] }) }),
+        !list2.length && !orphans.some((d2) => d2.source === source) ? /* @__PURE__ */ jsx27("div", { className: "panel-empty gbo-panel-empty", children: "Nothing yet." }) : null,
+        list2.map((entry) => /* @__PURE__ */ jsx27(
+          EntryRow,
+          {
+            bot,
+            entry,
+            isNew: shownNew.has(entry.fingerprint),
+            onKeep: () => keep(entry.fingerprint),
+            draft: drafts[entry.key] ? drafts[entry.key].text : null,
+            onDraft: setDraft(entry)
+          },
+          entry.key
+        )),
+        orphans.filter((d2) => d2.source === source).map((d2) => /* @__PURE__ */ jsx27(OrphanDraft, { bot, draft: d2, onDraft: setDraft(d2) }, `orphan:${d2.key}`))
+      ] }, source);
+    }) : null,
+    data && skills.length ? /* @__PURE__ */ jsxs25("div", { className: "gbo-perm-list gbo-memory-list", role: "group", "aria-label": "Skills it learned", children: [
+      /* @__PURE__ */ jsx27("div", { className: "gbo-perm-head", children: /* @__PURE__ */ jsx27("span", { className: "gbo-perm-title", children: "Skills it learned" }) }),
+      skills.map((skill) => /* @__PURE__ */ jsx27(SkillRow, { bot, skill }, skill.id))
+    ] }) : null
+  ] });
+}
+
+// src/ui/OverlayScroll.tsx
+import * as React26 from "react";
+import { jsx as jsx28, jsxs as jsxs26 } from "react/jsx-runtime";
 var MIN_THUMB_PX = 28;
 function thumbGeometry(scrollTop, scrollHeight, clientHeight) {
   if (!(clientHeight > 0) || scrollHeight <= clientHeight + 1) return null;
@@ -64302,13 +65796,13 @@ function thumbGeometry(scrollTop, scrollHeight, clientHeight) {
   const offset = range > 0 ? Math.round(Math.min(Math.max(scrollTop, 0), range) / range * travel) : 0;
   return { size, offset, travel, range };
 }
-function OverlayScroll({ as = "div", wrapClassName, scrollRef, className, onScroll, onContentResize, overlay, before, onReaderInput, children, ...rest }) {
-  const scroller = React22.useRef(null);
-  const thumb = React22.useRef(null);
-  const [dragging, setDragging] = React22.useState(false);
-  const resized = React22.useRef(onContentResize);
+function OverlayScroll({ as = "div", wrapClassName, scrollRef, className, onScroll, onContentResize, overlay, before, onReaderInput, children, ...rest2 }) {
+  const scroller = React26.useRef(null);
+  const thumb = React26.useRef(null);
+  const [dragging, setDragging] = React26.useState(false);
+  const resized = React26.useRef(onContentResize);
   resized.current = onContentResize;
-  const update = React22.useCallback(() => {
+  const update = React26.useCallback(() => {
     const el = scroller.current;
     const bar = thumb.current;
     if (!el || !bar) return;
@@ -64321,7 +65815,7 @@ function OverlayScroll({ as = "div", wrapClassName, scrollRef, className, onScro
     bar.style.height = `${geo.size}px`;
     bar.style.transform = `translateY(${el.offsetTop + geo.offset}px)`;
   }, []);
-  React22.useLayoutEffect(() => {
+  React26.useLayoutEffect(() => {
     update();
     const el = scroller.current;
     const RO = globalThis.ResizeObserver;
@@ -64385,12 +65879,12 @@ function OverlayScroll({ as = "div", wrapClassName, scrollRef, className, onScro
     target.addEventListener("pointerup", end);
     target.addEventListener("pointercancel", end);
   };
-  return /* @__PURE__ */ jsxs22("div", { className: `gbo-oscroll${wrapClassName ? ` ${wrapClassName}` : ""}${dragging ? " is-dragging" : ""}`, children: [
+  return /* @__PURE__ */ jsxs26("div", { className: `gbo-oscroll${wrapClassName ? ` ${wrapClassName}` : ""}${dragging ? " is-dragging" : ""}`, children: [
     before,
-    React22.createElement(
+    React26.createElement(
       as,
       {
-        ...rest,
+        ...rest2,
         className: `gbo-oscroll-view${className ? ` ${className}` : ""}`,
         ref: setScroller,
         onScroll: (event) => {
@@ -64400,13 +65894,13 @@ function OverlayScroll({ as = "div", wrapClassName, scrollRef, className, onScro
       },
       children
     ),
-    /* @__PURE__ */ jsx24("div", { className: "gbo-oscroll-thumb", ref: thumb, "data-scrollable": "false", "aria-hidden": "true", onPointerDown: startDrag }),
+    /* @__PURE__ */ jsx28("div", { className: "gbo-oscroll-thumb", ref: thumb, "data-scrollable": "false", "aria-hidden": "true", onPointerDown: startDrag }),
     overlay
   ] });
 }
 
 // src/ui/Profile.tsx
-import { jsx as jsx25, jsxs as jsxs23 } from "react/jsx-runtime";
+import { jsx as jsx29, jsxs as jsxs27 } from "react/jsx-runtime";
 function jobWhen(job) {
   const schedule = String(job?.schedule || "").trim();
   const paused = job?.enabled === false || job?.state === "paused";
@@ -64423,17 +65917,17 @@ function jobWhen(job) {
 function ModelCard({ bot }) {
   const key = rowKey(bot);
   const current = useStore(roster2.models)[key];
-  React23.useEffect(() => {
+  React27.useEffect(() => {
     void loadBotModel(bot);
     void loadBotModelSettings(bot);
   }, [key]);
   const value = current?.loaded ? current.model || "Default" : current?.error ? "Unavailable" : "…";
   const title = current?.loaded ? `Model: ${current.model ? [current.provider, current.model].filter(Boolean).join(" · ") : "the profile’s default"}` : current?.error ? `Model: could not read it (${current.error})` : "Model";
-  return /* @__PURE__ */ jsx25("section", { className: "gbo-panel-section gbo-model-section", children: /* @__PURE__ */ jsx25("div", { className: "panel-card gbo-panel-box", children: /* @__PURE__ */ jsxs23("button", { type: "button", className: "panel-row panel-row--setting gbo-model-row", title, "aria-label": `Model: ${value}. Change the model`, onClick: () => openDialog({ kind: "model", bot }), children: [
-    /* @__PURE__ */ jsx25("span", { className: "panel-row__title", children: "Model" }),
-    /* @__PURE__ */ jsxs23("span", { className: "gbo-model-value", children: [
-      /* @__PURE__ */ jsx25("span", { className: "gbo-model-name", children: value }),
-      /* @__PURE__ */ jsx25(IconChevronDown, {})
+  return /* @__PURE__ */ jsx29("section", { className: "gbo-panel-section gbo-model-section", children: /* @__PURE__ */ jsx29("div", { className: "panel-card gbo-panel-box", children: /* @__PURE__ */ jsxs27("button", { type: "button", className: "panel-row panel-row--setting gbo-model-row", title, "aria-label": `Model: ${value}. Change the model`, onClick: () => openDialog({ kind: "model", bot }), children: [
+    /* @__PURE__ */ jsx29("span", { className: "panel-row__title", children: "Model" }),
+    /* @__PURE__ */ jsxs27("span", { className: "gbo-model-value", children: [
+      /* @__PURE__ */ jsx29("span", { className: "gbo-model-name", children: value }),
+      /* @__PURE__ */ jsx29(IconChevronDown, {})
     ] })
   ] }) }) });
 }
@@ -64441,7 +65935,7 @@ var APPROVAL_OPTIONS = APPROVAL_MODES.map((m) => [m, APPROVAL_LABELS[m]]);
 function ApprovalCard({ bot }) {
   const key = rowKey(bot);
   const state = useStore(roster2.approvals)[key];
-  React23.useEffect(() => {
+  React27.useEffect(() => {
     void loadBotApprovalMode(bot);
     const win = typeof window === "undefined" ? null : window;
     const doc = typeof document === "undefined" ? null : document;
@@ -64459,10 +65953,10 @@ function ApprovalCard({ bot }) {
   if (!state || state.status === "unsupported") return null;
   const mode = state.mode || "";
   const hint = state.status === "error" && !mode ? `Could not read it (${state.error})` : mode ? APPROVAL_DESCRIPTIONS[mode] : "Loading…";
-  return /* @__PURE__ */ jsx25("section", { className: "gbo-panel-section gbo-approvals-section", children: /* @__PURE__ */ jsxs23("div", { className: "panel-card gbo-panel-box", children: [
-    /* @__PURE__ */ jsxs23("div", { className: "panel-row panel-row--setting gbo-approvals-row", children: [
-      /* @__PURE__ */ jsx25("span", { className: "panel-row__title", children: APPROVAL_TITLE }),
-      /* @__PURE__ */ jsx25(
+  return /* @__PURE__ */ jsx29("section", { className: "gbo-panel-section gbo-approvals-section", children: /* @__PURE__ */ jsxs27("div", { className: "panel-card gbo-panel-box", children: [
+    /* @__PURE__ */ jsxs27("div", { className: "panel-row panel-row--setting gbo-approvals-row", children: [
+      /* @__PURE__ */ jsx29("span", { className: "panel-row__title", children: APPROVAL_TITLE }),
+      /* @__PURE__ */ jsx29(
         Select,
         {
           label: APPROVAL_TITLE,
@@ -64473,29 +65967,29 @@ function ApprovalCard({ bot }) {
         }
       )
     ] }),
-    /* @__PURE__ */ jsx25("div", { className: "gbo-approvals-hint", children: hint })
+    /* @__PURE__ */ jsx29("div", { className: "gbo-approvals-hint", children: hint })
   ] }) });
 }
 function ComputerThumb({ card }) {
   if (card.thumb === "shot")
-    return /* @__PURE__ */ jsx25("span", { className: "computer-thumb has-shot gbo-computer-thumb", "data-thumb": "shot", children: /* @__PURE__ */ jsx25("img", { src: card.src, alt: "", draggable: false }) });
+    return /* @__PURE__ */ jsx29("span", { className: "computer-thumb has-shot gbo-computer-thumb", "data-thumb": "shot", children: /* @__PURE__ */ jsx29("img", { src: card.src, alt: "", draggable: false }) });
   if (card.thumb === "glyph")
-    return /* @__PURE__ */ jsx25("span", { className: "computer-thumb gbo-computer-thumb is-glyph", "data-thumb": "glyph", "aria-hidden": "true", children: /* @__PURE__ */ jsx25(IconScreen, {}) });
+    return /* @__PURE__ */ jsx29("span", { className: "computer-thumb gbo-computer-thumb is-glyph", "data-thumb": "glyph", "aria-hidden": "true", children: /* @__PURE__ */ jsx29(IconScreen, {}) });
   if (card.thumb === "sleep")
-    return /* @__PURE__ */ jsxs23("span", { className: "computer-thumb gbo-computer-thumb is-sleep", "data-thumb": "sleep", "aria-hidden": "true", children: [
-      /* @__PURE__ */ jsxs23("span", { className: "computer-thumb__face", children: [
-        /* @__PURE__ */ jsx25("i", {}),
-        /* @__PURE__ */ jsx25("i", {})
+    return /* @__PURE__ */ jsxs27("span", { className: "computer-thumb gbo-computer-thumb is-sleep", "data-thumb": "sleep", "aria-hidden": "true", children: [
+      /* @__PURE__ */ jsxs27("span", { className: "computer-thumb__face", children: [
+        /* @__PURE__ */ jsx29("i", {}),
+        /* @__PURE__ */ jsx29("i", {})
       ] }),
-      /* @__PURE__ */ jsx25("span", { className: "computer-thumb__z1", children: "z" }),
-      /* @__PURE__ */ jsx25("span", { className: "computer-thumb__z2", children: "z" })
+      /* @__PURE__ */ jsx29("span", { className: "computer-thumb__z1", children: "z" }),
+      /* @__PURE__ */ jsx29("span", { className: "computer-thumb__z2", children: "z" })
     ] });
-  return /* @__PURE__ */ jsx25("span", { className: "computer-thumb gbo-computer-thumb is-blank", "data-thumb": "blank", "aria-hidden": "true" });
+  return /* @__PURE__ */ jsx29("span", { className: "computer-thumb gbo-computer-thumb is-blank", "data-thumb": "blank", "aria-hidden": "true" });
 }
 function ComputerCard({ bot, status }) {
   const frame = useScreenThumb(bot);
   const card = computerCard(status, frame);
-  return /* @__PURE__ */ jsx25("div", { className: "panel-card gbo-panel-box", children: /* @__PURE__ */ jsxs23(
+  return /* @__PURE__ */ jsx29("div", { className: "panel-card gbo-panel-box", children: /* @__PURE__ */ jsxs27(
     "button",
     {
       type: "button",
@@ -64505,11 +65999,11 @@ function ComputerCard({ bot, status }) {
       "aria-label": `Bot’s computer: ${card.label}. Open it`,
       onClick: () => openBotScreen(bot),
       children: [
-        /* @__PURE__ */ jsxs23("span", { className: "panel-row__text", children: [
-          /* @__PURE__ */ jsx25("span", { className: "panel-row__title", children: "Bot’s computer" }),
-          /* @__PURE__ */ jsx25("span", { className: "panel-row__sub", children: card.label })
+        /* @__PURE__ */ jsxs27("span", { className: "panel-row__text", children: [
+          /* @__PURE__ */ jsx29("span", { className: "panel-row__title", children: "Bot’s computer" }),
+          /* @__PURE__ */ jsx29("span", { className: "panel-row__sub", children: card.label })
         ] }),
-        /* @__PURE__ */ jsx25(ComputerThumb, { card })
+        /* @__PURE__ */ jsx29(ComputerThumb, { card })
       ]
     }
   ) });
@@ -64538,49 +66032,50 @@ function ProfilePanel({ bot, onClose }) {
   const loading = !mine || cron.loading;
   const cronError = mine ? cron.error : null;
   const status = screen.key === rowKey(bot) ? screen.status : null;
-  return /* @__PURE__ */ jsxs23(OverlayScroll, { as: "aside", wrapClassName: "details__scroll gbo-panel-scroll", className: "details__body gbo-panel", "aria-label": `${name} profile`, children: [
-    /* @__PURE__ */ jsx25("div", { className: "details__top", children: onClose ? /* @__PURE__ */ jsx25("button", { type: "button", className: "icon-btn icon-btn--bordered gbo-panel-close", title: "Close profile", "aria-label": "Close profile", onClick: onClose, children: /* @__PURE__ */ jsx25(IconX, {}) }) : null }),
-    /* @__PURE__ */ jsxs23("div", { className: "details__identity gbo-panel-hero", children: [
-      /* @__PURE__ */ jsx25(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta, size: 71 }),
-      /* @__PURE__ */ jsx25("div", { className: "details__name gbo-panel-name", title: name, children: name }),
-      subtitle ? /* @__PURE__ */ jsx25("div", { className: "gbo-panel-sub", children: subtitle }) : null,
-      description ? /* @__PURE__ */ jsx25("div", { className: "gbo-panel-sub", children: description }) : null
+  return /* @__PURE__ */ jsxs27(OverlayScroll, { as: "aside", wrapClassName: "details__scroll gbo-panel-scroll", className: "details__body gbo-panel", "aria-label": `${name} profile`, children: [
+    /* @__PURE__ */ jsx29("div", { className: "details__top", children: onClose ? /* @__PURE__ */ jsx29("button", { type: "button", className: "icon-btn icon-btn--bordered gbo-panel-close", title: "Close profile", "aria-label": "Close profile", onClick: onClose, children: /* @__PURE__ */ jsx29(IconX, {}) }) : null }),
+    /* @__PURE__ */ jsxs27("div", { className: "details__identity gbo-panel-hero", children: [
+      /* @__PURE__ */ jsx29(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta, size: 71 }),
+      /* @__PURE__ */ jsx29("div", { className: "details__name gbo-panel-name", title: name, children: name }),
+      subtitle ? /* @__PURE__ */ jsx29("div", { className: "gbo-panel-sub", children: subtitle }) : null,
+      description ? /* @__PURE__ */ jsx29("div", { className: "gbo-panel-sub", children: description }) : null
     ] }),
-    /* @__PURE__ */ jsxs23("div", { className: "details__sections", children: [
-      /* @__PURE__ */ jsxs23("section", { className: "gbo-panel-section", children: [
-        /* @__PURE__ */ jsxs23("div", { className: "section-label section-label--row gbo-panel-label", children: [
-          /* @__PURE__ */ jsx25("span", { children: "Scheduled" }),
-          /* @__PURE__ */ jsxs23("span", { className: "gbo-label-actions", children: [
-            /* @__PURE__ */ jsx25("button", { type: "button", className: "icon-btn icon-btn--plain", title: "New scheduled job", "aria-label": "New scheduled job", onClick: () => openDialog({ kind: "cron-edit", bot, job: null }), children: /* @__PURE__ */ jsx25(IconPlus, {}) }),
-            /* @__PURE__ */ jsx25("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Reload", "aria-label": "Reload scheduled jobs", onClick: () => void loadCron(bot), children: /* @__PURE__ */ jsx25(IconRefresh, {}) })
+    /* @__PURE__ */ jsxs27("div", { className: "details__sections", children: [
+      /* @__PURE__ */ jsx29(TriggersSection, { bot }),
+      /* @__PURE__ */ jsxs27("section", { className: "gbo-panel-section", children: [
+        /* @__PURE__ */ jsxs27("div", { className: "section-label section-label--row gbo-panel-label", children: [
+          /* @__PURE__ */ jsx29("span", { children: "Scheduled" }),
+          /* @__PURE__ */ jsxs27("span", { className: "gbo-label-actions", children: [
+            /* @__PURE__ */ jsx29("button", { type: "button", className: "icon-btn icon-btn--plain", title: "New scheduled job", "aria-label": "New scheduled job", onClick: () => openDialog({ kind: "cron-edit", bot, job: null }), children: /* @__PURE__ */ jsx29(IconPlus, {}) }),
+            /* @__PURE__ */ jsx29("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Reload", "aria-label": "Reload scheduled jobs", onClick: () => void loadCron(bot), children: /* @__PURE__ */ jsx29(IconRefresh, {}) })
           ] })
         ] }),
-        /* @__PURE__ */ jsxs23("div", { className: "panel-card gbo-panel-box", children: [
-          loading && !jobs.length ? /* @__PURE__ */ jsx25("div", { className: "panel-empty gbo-panel-empty", children: "Loading…" }) : null,
-          cronError ? /* @__PURE__ */ jsxs23("div", { className: "panel-empty gbo-panel-empty", children: [
+        /* @__PURE__ */ jsxs27("div", { className: "panel-card gbo-panel-box", children: [
+          loading && !jobs.length ? /* @__PURE__ */ jsx29("div", { className: "panel-empty gbo-panel-empty", children: "Loading…" }) : null,
+          cronError ? /* @__PURE__ */ jsxs27("div", { className: "panel-empty gbo-panel-empty", children: [
             "Could not load jobs: ",
             cronError
           ] }) : null,
-          !loading && !cronError && !jobs.length ? /* @__PURE__ */ jsx25("div", { className: "panel-empty gbo-panel-empty", children: "No scheduled jobs yet." }) : null,
+          !loading && !cronError && !jobs.length ? /* @__PURE__ */ jsx29("div", { className: "panel-empty gbo-panel-empty", children: "No scheduled jobs yet." }) : null,
           jobs.map((job) => {
             const id = String(job.job_id);
             const legacy = isLegacyDelegatedRoutine(job);
             const on = !legacy && job.enabled !== false && job.state !== "paused";
             const error = job.last_error || job.last_fire_error || job.last_delivery_error;
             const title = routineTitle(job);
-            return /* @__PURE__ */ jsxs23("div", { className: "panel-row panel-row--routine gbo-job", children: [
-              /* @__PURE__ */ jsx25("span", { className: "panel-row__icon", children: /* @__PURE__ */ jsx25(IconClock, {}) }),
-              /* @__PURE__ */ jsxs23("button", { type: "button", className: "panel-row__text gbo-job-open gbo-job-main", title: job.prompt_preview || title, onClick: () => openDialog({ kind: "cron-detail", bot, job }), children: [
-                /* @__PURE__ */ jsx25("span", { className: "panel-row__title gbo-job-name", children: title }),
-                /* @__PURE__ */ jsx25("span", { className: "panel-row__sub gbo-job-when", children: running[id] ? "Running now…" : jobWhen(job) }),
-                legacy ? /* @__PURE__ */ jsx25("span", { className: "panel-row__sub gbo-job-error", children: "Old delegated job: recreate it to switch it on" }) : error ? /* @__PURE__ */ jsx25("span", { className: "panel-row__sub gbo-job-error", title: String(error), children: "Last run failed" }) : null
+            return /* @__PURE__ */ jsxs27("div", { className: "panel-row panel-row--routine gbo-job", children: [
+              /* @__PURE__ */ jsx29("span", { className: "panel-row__icon", children: /* @__PURE__ */ jsx29(IconClock, {}) }),
+              /* @__PURE__ */ jsxs27("button", { type: "button", className: "panel-row__text gbo-job-open gbo-job-main", title: job.prompt_preview || title, onClick: () => openDialog({ kind: "cron-detail", bot, job }), children: [
+                /* @__PURE__ */ jsx29("span", { className: "panel-row__title gbo-job-name", children: title }),
+                /* @__PURE__ */ jsx29("span", { className: "panel-row__sub gbo-job-when", children: running[id] ? "Running now…" : jobWhen(job) }),
+                legacy ? /* @__PURE__ */ jsx29("span", { className: "panel-row__sub gbo-job-error", children: "Old delegated job: recreate it to switch it on" }) : error ? /* @__PURE__ */ jsx29("span", { className: "panel-row__sub gbo-job-error", title: String(error), children: "Last run failed" }) : null
               ] }),
-              /* @__PURE__ */ jsxs23("span", { className: "gbo-job-actions", children: [
-                /* @__PURE__ */ jsx25("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Run now", "aria-label": `Run ${title} now`, disabled: Boolean(running[id]), onClick: () => void runJob(bot, job), children: /* @__PURE__ */ jsx25(IconPlay, {}) }),
-                /* @__PURE__ */ jsx25("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Edit", "aria-label": `Edit ${title}`, onClick: () => openDialog({ kind: "cron-edit", bot, job }), children: /* @__PURE__ */ jsx25(IconEdit, {}) }),
-                /* @__PURE__ */ jsx25("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Delete", "aria-label": `Delete ${title}`, onClick: () => openDialog({ kind: "cron-remove", bot, job }), children: /* @__PURE__ */ jsx25(IconTrash, {}) })
+              /* @__PURE__ */ jsxs27("span", { className: "gbo-job-actions", children: [
+                /* @__PURE__ */ jsx29("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Run now", "aria-label": `Run ${title} now`, disabled: Boolean(running[id]), onClick: () => void runJob(bot, job), children: /* @__PURE__ */ jsx29(IconPlay, {}) }),
+                /* @__PURE__ */ jsx29("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Edit", "aria-label": `Edit ${title}`, onClick: () => openDialog({ kind: "cron-edit", bot, job }), children: /* @__PURE__ */ jsx29(IconEdit, {}) }),
+                /* @__PURE__ */ jsx29("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Delete", "aria-label": `Delete ${title}`, onClick: () => openDialog({ kind: "cron-remove", bot, job }), children: /* @__PURE__ */ jsx29(IconTrash, {}) })
               ] }),
-              /* @__PURE__ */ jsx25(
+              /* @__PURE__ */ jsx29(
                 "button",
                 {
                   type: "button",
@@ -64590,49 +66085,51 @@ function ProfilePanel({ bot, onClose }) {
                   "aria-label": `${on ? "Pause" : "Resume"} ${title}`,
                   disabled: Boolean(cron.busy?.[id]) || legacy,
                   onClick: () => void toggleCron(bot, job),
-                  children: /* @__PURE__ */ jsx25("span", { className: "toggle__knob" })
+                  children: /* @__PURE__ */ jsx29("span", { className: "toggle__knob" })
                 }
               )
             ] }, id);
           })
         ] })
       ] }),
-      /* @__PURE__ */ jsx25(SuggestedSlack, { bot }),
-      /* @__PURE__ */ jsx25(SlackStatusCard, { bot }),
-      /* @__PURE__ */ jsxs23("section", { className: "gbo-panel-section", children: [
-        /* @__PURE__ */ jsx25("div", { className: "section-label gbo-panel-label", children: /* @__PURE__ */ jsx25("span", { children: "Computer" }) }),
-        /* @__PURE__ */ jsx25(ComputerCard, { bot, status }),
-        cv.present ? /* @__PURE__ */ jsx25("div", { className: "panel-card gbo-panel-box", children: /* @__PURE__ */ jsxs23("button", { type: "button", className: "panel-row panel-row--link gbo-panel-link", title: `Computer viewer · ${cv.visible ? "Showing" : "Hidden"}`, onClick: openComputerViewer, children: [
-          /* @__PURE__ */ jsx25("span", { className: "panel-row__glyph", children: /* @__PURE__ */ jsx25(IconScreen, {}) }),
-          /* @__PURE__ */ jsxs23("span", { className: "panel-row__title", children: [
+      /* @__PURE__ */ jsx29(SuggestedSlack, { bot }),
+      /* @__PURE__ */ jsx29(SlackStatusCard, { bot }),
+      /* @__PURE__ */ jsxs27("section", { className: "gbo-panel-section", children: [
+        /* @__PURE__ */ jsx29("div", { className: "section-label gbo-panel-label", children: /* @__PURE__ */ jsx29("span", { children: "Computer" }) }),
+        /* @__PURE__ */ jsx29(ComputerCard, { bot, status }),
+        cv.present ? /* @__PURE__ */ jsx29("div", { className: "panel-card gbo-panel-box", children: /* @__PURE__ */ jsxs27("button", { type: "button", className: "panel-row panel-row--link gbo-panel-link", title: `Computer viewer · ${cv.visible ? "Showing" : "Hidden"}`, onClick: openComputerViewer, children: [
+          /* @__PURE__ */ jsx29("span", { className: "panel-row__glyph", children: /* @__PURE__ */ jsx29(IconScreen, {}) }),
+          /* @__PURE__ */ jsxs27("span", { className: "panel-row__title", children: [
             "Computer viewer · ",
             cv.visible ? "Showing" : "Hidden"
           ] }),
-          /* @__PURE__ */ jsx25("span", { className: `gbo-status-dot${cv.visible ? " is-on" : ""}` })
+          /* @__PURE__ */ jsx29("span", { className: `gbo-status-dot${cv.visible ? " is-on" : ""}` })
         ] }) }) : null
       ] }),
-      /* @__PURE__ */ jsx25(ModelCard, { bot }),
-      /* @__PURE__ */ jsx25(ApprovalCard, { bot }),
-      /* @__PURE__ */ jsxs23("section", { className: "gbo-panel-section", children: [
-        /* @__PURE__ */ jsx25("div", { className: "section-label gbo-panel-label", children: /* @__PURE__ */ jsx25("span", { children: "Profile" }) }),
-        /* @__PURE__ */ jsxs23("div", { className: "panel-card gbo-panel-box", children: [
-          /* @__PURE__ */ jsxs23("button", { type: "button", className: "panel-row panel-row--link gbo-panel-link", title: "Edit profile and avatar", onClick: () => openDialog({ kind: "edit", bot }), children: [
-            /* @__PURE__ */ jsx25("span", { className: "panel-row__glyph", children: /* @__PURE__ */ jsx25(IconEdit, {}) }),
-            /* @__PURE__ */ jsx25("span", { className: "panel-row__title", children: "Edit profile and avatar" })
+      /* @__PURE__ */ jsx29(ModelCard, { bot }),
+      /* @__PURE__ */ jsx29(ApprovalCard, { bot }),
+      /* @__PURE__ */ jsx29(PermissionsSection, { bot }),
+      /* @__PURE__ */ jsx29(MemorySection, { bot }),
+      /* @__PURE__ */ jsxs27("section", { className: "gbo-panel-section", children: [
+        /* @__PURE__ */ jsx29("div", { className: "section-label gbo-panel-label", children: /* @__PURE__ */ jsx29("span", { children: "Profile" }) }),
+        /* @__PURE__ */ jsxs27("div", { className: "panel-card gbo-panel-box", children: [
+          /* @__PURE__ */ jsxs27("button", { type: "button", className: "panel-row panel-row--link gbo-panel-link", title: "Edit profile and avatar", onClick: () => openDialog({ kind: "edit", bot }), children: [
+            /* @__PURE__ */ jsx29("span", { className: "panel-row__glyph", children: /* @__PURE__ */ jsx29(IconEdit, {}) }),
+            /* @__PURE__ */ jsx29("span", { className: "panel-row__title", children: "Edit profile and avatar" })
           ] }),
-          /* @__PURE__ */ jsxs23("button", { type: "button", className: "panel-row panel-row--link gbo-panel-link", title: "Skills, tools, MCP and model", onClick: () => openDialog({ kind: "config", bot }), children: [
-            /* @__PURE__ */ jsx25("span", { className: "panel-row__glyph", children: /* @__PURE__ */ jsx25(IconSettings, {}) }),
-            /* @__PURE__ */ jsx25("span", { className: "panel-row__title", children: "Skills, tools, MCP and model" })
+          /* @__PURE__ */ jsxs27("button", { type: "button", className: "panel-row panel-row--link gbo-panel-link", title: "Skills, tools, MCP and model", onClick: () => openDialog({ kind: "config", bot }), children: [
+            /* @__PURE__ */ jsx29("span", { className: "panel-row__glyph", children: /* @__PURE__ */ jsx29(IconSettings, {}) }),
+            /* @__PURE__ */ jsx29("span", { className: "panel-row__title", children: "Skills, tools, MCP and model" })
           ] }),
-          /* @__PURE__ */ jsxs23("button", { type: "button", className: "panel-row panel-row--link gbo-panel-link", title: "Groups", onClick: () => openDialog({ kind: "groups", bot }), children: [
-            /* @__PURE__ */ jsx25("span", { className: "panel-row__glyph", children: /* @__PURE__ */ jsx25(IconUsers, {}) }),
-            /* @__PURE__ */ jsx25("span", { className: "panel-row__title", children: "Groups" })
+          /* @__PURE__ */ jsxs27("button", { type: "button", className: "panel-row panel-row--link gbo-panel-link", title: "Groups", onClick: () => openDialog({ kind: "groups", bot }), children: [
+            /* @__PURE__ */ jsx29("span", { className: "panel-row__glyph", children: /* @__PURE__ */ jsx29(IconUsers, {}) }),
+            /* @__PURE__ */ jsx29("span", { className: "panel-row__title", children: "Groups" })
           ] }),
-          botRooms.map((room) => /* @__PURE__ */ jsxs23("button", { type: "button", className: "panel-row panel-row--link gbo-panel-link", title: `Open the group chat ${room.name}`, onClick: () => openRoom(rooms.route, room), children: [
-            /* @__PURE__ */ jsx25("span", { className: "panel-row__glyph", children: /* @__PURE__ */ jsx25(IconUsers, {}) }),
-            /* @__PURE__ */ jsx25("span", { className: "panel-row__title", children: room.name })
+          botRooms.map((room) => /* @__PURE__ */ jsxs27("button", { type: "button", className: "panel-row panel-row--link gbo-panel-link", title: `Open the group chat ${room.name}`, onClick: () => openRoom(rooms.route, room), children: [
+            /* @__PURE__ */ jsx29("span", { className: "panel-row__glyph", children: /* @__PURE__ */ jsx29(IconUsers, {}) }),
+            /* @__PURE__ */ jsx29("span", { className: "panel-row__title", children: room.name })
           ] }, room.room_id)),
-          rooms.loaded && rooms.route ? /* @__PURE__ */ jsxs23(
+          rooms.loaded && rooms.route ? /* @__PURE__ */ jsxs27(
             "button",
             {
               type: "button",
@@ -64643,21 +66140,21 @@ function ProfilePanel({ bot, onClose }) {
                 backToOverride();
               },
               children: [
-                /* @__PURE__ */ jsx25("span", { className: "panel-row__glyph", children: /* @__PURE__ */ jsx25(IconPlus, {}) }),
-                /* @__PURE__ */ jsx25("span", { className: "panel-row__title", children: "New group chat…" })
+                /* @__PURE__ */ jsx29("span", { className: "panel-row__glyph", children: /* @__PURE__ */ jsx29(IconPlus, {}) }),
+                /* @__PURE__ */ jsx29("span", { className: "panel-row__title", children: "New group chat…" })
               ]
             }
           ) : null
         ] })
       ] })
     ] }),
-    /* @__PURE__ */ jsx25(RosterDialogs, {})
+    /* @__PURE__ */ jsx29(RosterDialogs, {})
   ] });
 }
 
 // src/ui/Prompts.tsx
-import * as React24 from "react";
-import { Fragment as Fragment14, jsx as jsx26, jsxs as jsxs24 } from "react/jsx-runtime";
+import * as React28 from "react";
+import { Fragment as Fragment16, jsx as jsx30, jsxs as jsxs28 } from "react/jsx-runtime";
 var TITLES = {
   sudo: "needs your administrator password",
   secret: "needs a secret value",
@@ -64668,9 +66165,9 @@ var TITLES = {
 };
 function Footer({ waiting, bot }) {
   if (!waiting.error) return null;
-  return /* @__PURE__ */ jsxs24("div", { className: "gbo-card-error", role: "alert", children: [
+  return /* @__PURE__ */ jsxs28("div", { className: "gbo-card-error", role: "alert", children: [
     waiting.error,
-    waiting.unsupported ? /* @__PURE__ */ jsx26("button", { type: "button", className: "gbo-link-btn", onClick: () => void openInBotMode(bot, "Answer the question in the Hermes Bot Chat."), children: "Answer in Hermes Bot Mode" }) : null
+    waiting.unsupported ? /* @__PURE__ */ jsx30("button", { type: "button", className: "gbo-link-btn", onClick: () => void openInBotMode(bot, "Answer the question in the Hermes Bot Chat."), children: "Answer in Hermes Bot Mode" }) : null
   ] });
 }
 var SETTLED_NOTE = {
@@ -64706,7 +66203,7 @@ function ChoiceCard({
     if (qid && qid in overrides) return onPick?.(qid, overrides[qid], nextPage);
     onPage?.(nextPage);
   };
-  const baseId = React24.useId();
+  const baseId = React28.useId();
   const shown = paged ? [current, ...questions.map((_, i) => i).filter((i) => i !== current)] : questions.map((_, i) => i);
   const block = (qi) => {
     const q = questions[qi];
@@ -64716,18 +66213,18 @@ function ChoiceCard({
     const labels = (q.choices || []).map((choice) => bareChoice(choice));
     const typed = chosen.filter((v) => !labels.includes(v));
     const titleId = `${baseId}-q${qi}`;
-    return /* @__PURE__ */ jsxs24(
+    return /* @__PURE__ */ jsxs28(
       "div",
       {
         className: `gbo-ask-q${ghost ? " is-ghost" : ""}`,
         "aria-hidden": ghost || void 0,
         inert: ghost || void 0,
         children: [
-          /* @__PURE__ */ jsx26("div", { className: "gbo-ask-title", id: ghost ? void 0 : titleId, children: q.question }),
-          q.choices ? /* @__PURE__ */ jsx26("div", { className: "gbo-ask-rows", role: q.multiSelect ? "group" : "radiogroup", "aria-labelledby": ghost ? void 0 : titleId, children: q.choices.map((choice, i) => {
+          /* @__PURE__ */ jsx30("div", { className: "gbo-ask-title", id: ghost ? void 0 : titleId, children: q.question }),
+          q.choices ? /* @__PURE__ */ jsx30("div", { className: "gbo-ask-rows", role: q.multiSelect ? "group" : "radiogroup", "aria-labelledby": ghost ? void 0 : titleId, children: q.choices.map((choice, i) => {
             const label = labels[i];
             const on = chosen.includes(label);
-            return /* @__PURE__ */ jsxs24(
+            return /* @__PURE__ */ jsxs28(
               "button",
               {
                 type: "button",
@@ -64742,27 +66239,27 @@ function ChoiceCard({
                   onPick?.(q.qid, on ? chosen.filter((v) => v !== label) : [...chosen, label]);
                 },
                 children: [
-                  /* @__PURE__ */ jsx26("span", { className: "gbo-ask-key", "aria-hidden": "true", children: choiceLetter(i) }),
-                  /* @__PURE__ */ jsx26("span", { className: "gbo-ask-label", children: label }),
-                  choice !== label ? /* @__PURE__ */ jsx26("span", { className: "gbo-ask-tag", children: "Recommended" }) : null,
-                  on && !paged ? /* @__PURE__ */ jsx26("span", { className: "gbo-ask-check", "aria-hidden": "true", children: /* @__PURE__ */ jsx26(IconCheck, {}) }) : null
+                  /* @__PURE__ */ jsx30("span", { className: "gbo-ask-key", "aria-hidden": "true", children: choiceLetter(i) }),
+                  /* @__PURE__ */ jsx30("span", { className: "gbo-ask-label", children: label }),
+                  choice !== label ? /* @__PURE__ */ jsx30("span", { className: "gbo-ask-tag", children: "Recommended" }) : null,
+                  on && !paged ? /* @__PURE__ */ jsx30("span", { className: "gbo-ask-check", "aria-hidden": "true", children: /* @__PURE__ */ jsx30(IconCheck, {}) }) : null
                 ]
               },
               choice
             );
           }) }) : null,
-          typed.map((text3, j) => /* @__PURE__ */ jsxs24("div", { className: "gbo-ask-row is-on is-typed", role: "note", "aria-label": `Your answer: ${text3}`, children: [
-            /* @__PURE__ */ jsx26("span", { className: "gbo-ask-key", "aria-hidden": "true", children: choiceLetter(labels.length + j) }),
-            /* @__PURE__ */ jsx26("span", { className: "gbo-ask-label", children: text3 }),
-            !paged ? /* @__PURE__ */ jsx26("span", { className: "gbo-ask-check", "aria-hidden": "true", children: /* @__PURE__ */ jsx26(IconCheck, {}) }) : null
+          typed.map((text3, j) => /* @__PURE__ */ jsxs28("div", { className: "gbo-ask-row is-on is-typed", role: "note", "aria-label": `Your answer: ${text3}`, children: [
+            /* @__PURE__ */ jsx30("span", { className: "gbo-ask-key", "aria-hidden": "true", children: choiceLetter(labels.length + j) }),
+            /* @__PURE__ */ jsx30("span", { className: "gbo-ask-label", children: text3 }),
+            !paged ? /* @__PURE__ */ jsx30("span", { className: "gbo-ask-check", "aria-hidden": "true", children: /* @__PURE__ */ jsx30(IconCheck, {}) }) : null
           ] }, text3)),
-          live && !q.choices && !typed.length ? /* @__PURE__ */ jsx26("div", { className: "gbo-ask-hint", children: "Type your answer below." }) : null
+          live && !q.choices && !typed.length ? /* @__PURE__ */ jsx30("div", { className: "gbo-ask-hint", children: "Type your answer below." }) : null
         ]
       },
       q.qid
     );
   };
-  return /* @__PURE__ */ jsxs24(
+  return /* @__PURE__ */ jsxs28(
     "div",
     {
       className: `gbo-ask${live ? "" : " is-settled"}${busy ? " is-busy" : ""}${paged ? " is-paged" : ""}`,
@@ -64770,11 +66267,11 @@ function ChoiceCard({
       "aria-label": name ? `Question from ${name}` : "Question",
       "aria-busy": busy || void 0,
       children: [
-        paged ? /* @__PURE__ */ jsx26("div", { className: "gbo-ask-pages", children: shown.map(block) }) : shown.map(block),
-        paged ? /* @__PURE__ */ jsxs24("div", { className: "gbo-ask-actions is-paged", children: [
-          /* @__PURE__ */ jsx26("div", { className: "gbo-ask-dots", role: "img", "aria-label": `Question ${step + 1} of ${open.length}`, children: open.map((i) => /* @__PURE__ */ jsx26("span", { className: `gbo-ask-dot${i === current ? " is-current" : ""}` }, i)) }),
-          prevPage !== void 0 ? /* @__PURE__ */ jsx26("button", { type: "button", className: "gbo-pill-btn", disabled: busy, title: busy ? "Sending your answers…" : void 0, onClick: () => onPage?.(prevPage), children: "Back" }) : null,
-          /* @__PURE__ */ jsx26(
+        paged ? /* @__PURE__ */ jsx30("div", { className: "gbo-ask-pages", children: shown.map(block) }) : shown.map(block),
+        paged ? /* @__PURE__ */ jsxs28("div", { className: "gbo-ask-actions is-paged", children: [
+          /* @__PURE__ */ jsx30("div", { className: "gbo-ask-dots", role: "img", "aria-label": `Question ${step + 1} of ${open.length}`, children: open.map((i) => /* @__PURE__ */ jsx30("span", { className: `gbo-ask-dot${i === current ? " is-current" : ""}` }, i)) }),
+          prevPage !== void 0 ? /* @__PURE__ */ jsx30("button", { type: "button", className: "gbo-pill-btn", disabled: busy, title: busy ? "Sending your answers…" : void 0, onClick: () => onPage?.(prevPage), children: "Back" }) : null,
+          /* @__PURE__ */ jsx30(
             "button",
             {
               type: "button",
@@ -64785,7 +66282,7 @@ function ChoiceCard({
               children: "Skip"
             }
           ),
-          /* @__PURE__ */ jsx26(
+          /* @__PURE__ */ jsx30(
             "button",
             {
               type: "button",
@@ -64796,8 +66293,8 @@ function ChoiceCard({
               children: busy ? "Sending…" : nextPage === void 0 ? "Done" : "Next"
             }
           )
-        ] }) : live ? /* @__PURE__ */ jsxs24("div", { className: "gbo-ask-actions", children: [
-          !single ? /* @__PURE__ */ jsx26(
+        ] }) : live ? /* @__PURE__ */ jsxs28("div", { className: "gbo-ask-actions", children: [
+          !single ? /* @__PURE__ */ jsx30(
             "button",
             {
               type: "button",
@@ -64808,7 +66305,7 @@ function ChoiceCard({
               children: busy ? "Sending…" : "Answer"
             }
           ) : null,
-          /* @__PURE__ */ jsx26(
+          /* @__PURE__ */ jsx30(
             "button",
             {
               type: "button",
@@ -64818,18 +66315,18 @@ function ChoiceCard({
               children: busy && single ? "Sending…" : "Skip"
             }
           )
-        ] }) : SETTLED_NOTE[settled.status] ? /* @__PURE__ */ jsx26("div", { className: "gbo-ask-note", children: SETTLED_NOTE[settled.status] }) : null,
+        ] }) : SETTLED_NOTE[settled.status] ? /* @__PURE__ */ jsx30("div", { className: "gbo-ask-note", children: SETTLED_NOTE[settled.status] }) : null,
         footer
       ]
     }
   );
 }
 function SettledChoiceCard({ item }) {
-  return /* @__PURE__ */ jsx26(ChoiceCard, { questions: item.questions || [], picks: item.answers || {}, settled: { status: item.status } });
+  return /* @__PURE__ */ jsx30(ChoiceCard, { questions: item.questions || [], picks: item.answers || {}, settled: { status: item.status } });
 }
 function ValueCard({ waiting, onAnswer }) {
-  const first = React24.useRef(null);
-  const second = React24.useRef(null);
+  const first = React28.useRef(null);
+  const second = React28.useRef(null);
   const busy = Boolean(waiting.answering);
   const login = waiting.kind === "vault-login";
   const secret = waiting.kind !== "vault-code";
@@ -64842,7 +66339,7 @@ function ValueCard({ waiting, onAnswer }) {
     onAnswer(answer);
   };
   const label = waiting.kind === "sudo" ? "Password" : waiting.kind === "secret" ? waiting.envVar || "Value" : waiting.kind === "vault-unlock" ? "Master password" : waiting.kind === "vault-code" ? "Code" : "Username or email";
-  return /* @__PURE__ */ jsxs24(
+  return /* @__PURE__ */ jsxs28(
     "form",
     {
       className: "gbo-q",
@@ -64852,10 +66349,10 @@ function ValueCard({ waiting, onAnswer }) {
         send();
       },
       children: [
-        waiting.kind === "sudo" && waiting.text ? /* @__PURE__ */ jsx26("code", { children: waiting.text }) : null,
-        waiting.kind === "secret" && waiting.text ? /* @__PURE__ */ jsx26("div", { className: "gbo-card-desc", children: waiting.text }) : null,
-        waiting.kind === "vault-code" && waiting.hint ? /* @__PURE__ */ jsx26("div", { className: "gbo-card-desc", children: waiting.hint }) : null,
-        /* @__PURE__ */ jsx26(
+        waiting.kind === "sudo" && waiting.text ? /* @__PURE__ */ jsx30("code", { children: waiting.text }) : null,
+        waiting.kind === "secret" && waiting.text ? /* @__PURE__ */ jsx30("div", { className: "gbo-card-desc", children: waiting.text }) : null,
+        waiting.kind === "vault-code" && waiting.hint ? /* @__PURE__ */ jsx30("div", { className: "gbo-card-desc", children: waiting.hint }) : null,
+        /* @__PURE__ */ jsx30(
           "input",
           {
             ref: first,
@@ -64868,10 +66365,10 @@ function ValueCard({ waiting, onAnswer }) {
             disabled: busy
           }
         ),
-        login ? /* @__PURE__ */ jsx26("input", { ref: second, className: "gbo-input", type: "password", "aria-label": "Password", placeholder: "Password", autoComplete: "off", disabled: busy }) : null,
-        /* @__PURE__ */ jsxs24("div", { className: "gbo-card-actions", children: [
-          /* @__PURE__ */ jsx26("button", { type: "submit", className: "gbo-pill-btn is-primary", disabled: busy, children: busy ? "Sending…" : login ? "Save login" : "Send" }),
-          /* @__PURE__ */ jsx26("button", { type: "button", className: "gbo-pill-btn", disabled: busy, onClick: () => send(true), children: waiting.kind === "secret" || login ? "Skip" : "Cancel" })
+        login ? /* @__PURE__ */ jsx30("input", { ref: second, className: "gbo-input", type: "password", "aria-label": "Password", placeholder: "Password", autoComplete: "off", disabled: busy }) : null,
+        /* @__PURE__ */ jsxs28("div", { className: "gbo-card-actions", children: [
+          /* @__PURE__ */ jsx30("button", { type: "submit", className: "gbo-pill-btn is-primary", disabled: busy, children: busy ? "Sending…" : login ? "Save login" : "Send" }),
+          /* @__PURE__ */ jsx30("button", { type: "button", className: "gbo-pill-btn", disabled: busy, onClick: () => send(true), children: waiting.kind === "secret" || login ? "Skip" : "Cancel" })
         ] })
       ]
     }
@@ -64896,15 +66393,15 @@ function openExternal(url) {
 }
 function ConnectionCard({ waiting, onRespond }) {
   const busy = Boolean(waiting.answering);
-  const forms = React24.useRef({});
+  const forms = React28.useRef({});
   const targets = waiting.targets || [];
-  return /* @__PURE__ */ jsxs24(Fragment14, { children: [
-    targets.length === 0 ? /* @__PURE__ */ jsx26("div", { className: "gbo-card-desc", children: "Open the connections directory or keep going." }) : null,
+  return /* @__PURE__ */ jsxs28(Fragment16, { children: [
+    targets.length === 0 ? /* @__PURE__ */ jsx30("div", { className: "gbo-card-desc", children: "Open the connections directory or keep going." }) : null,
     targets.map((target) => {
       const name = String(target?.name || "");
       const env = Array.isArray(target?.required_env) ? target.required_env : [];
       const open = !target?.resolved && (target?.state === "pending" || target?.state === "initiated" || target?.state === "not_connected");
-      return /* @__PURE__ */ jsxs24(
+      return /* @__PURE__ */ jsxs28(
         "form",
         {
           className: "gbo-target",
@@ -64922,14 +66419,14 @@ function ConnectionCard({ waiting, onRespond }) {
             onRespond({ targets: [{ name, status: "approved", ...Object.keys(values).length ? { env: values } : {} }] });
           },
           children: [
-            /* @__PURE__ */ jsxs24("div", { className: "gbo-target-head", children: [
-              /* @__PURE__ */ jsx26("span", { className: "gbo-target-name", children: target?.display || name }),
-              /* @__PURE__ */ jsx26("span", { className: `gbo-target-state is-${target?.state || "pending"}`, children: TARGET_STATE[target?.state] || target?.state })
+            /* @__PURE__ */ jsxs28("div", { className: "gbo-target-head", children: [
+              /* @__PURE__ */ jsx30("span", { className: "gbo-target-name", children: target?.display || name }),
+              /* @__PURE__ */ jsx30("span", { className: `gbo-target-state is-${target?.state || "pending"}`, children: TARGET_STATE[target?.state] || target?.state })
             ] }),
-            target?.description || target?.detail ? /* @__PURE__ */ jsx26("div", { className: "gbo-card-desc", children: target.description || target.detail }) : null,
-            target?.instructions ? /* @__PURE__ */ jsx26("div", { className: "gbo-card-desc", children: target.instructions }) : null,
-            target?.launch?.target ? /* @__PURE__ */ jsx26("code", { children: target.launch.target }) : null,
-            open ? env.map((field) => /* @__PURE__ */ jsx26(
+            target?.description || target?.detail ? /* @__PURE__ */ jsx30("div", { className: "gbo-card-desc", children: target.description || target.detail }) : null,
+            target?.instructions ? /* @__PURE__ */ jsx30("div", { className: "gbo-card-desc", children: target.instructions }) : null,
+            target?.launch?.target ? /* @__PURE__ */ jsx30("code", { children: target.launch.target }) : null,
+            open ? env.map((field) => /* @__PURE__ */ jsx30(
               "input",
               {
                 name: field.name,
@@ -64944,26 +66441,26 @@ function ConnectionCard({ waiting, onRespond }) {
               },
               field.name
             )) : null,
-            open ? /* @__PURE__ */ jsxs24("div", { className: "gbo-card-actions", children: [
-              target?.connect_url && !isOpenableConnectUrl(String(target.connect_url)) ? /* @__PURE__ */ jsxs24("div", { className: "gbo-card-desc gbo-connect-url-blocked", children: [
+            open ? /* @__PURE__ */ jsxs28("div", { className: "gbo-card-actions", children: [
+              target?.connect_url && !isOpenableConnectUrl(String(target.connect_url)) ? /* @__PURE__ */ jsxs28("div", { className: "gbo-card-desc gbo-connect-url-blocked", children: [
                 "This sign-in link was not opened because it is not an https address: ",
-                /* @__PURE__ */ jsx26("code", { children: String(target.connect_url) })
-              ] }) : target?.connect_url ? /* @__PURE__ */ jsx26("button", { type: "button", className: "gbo-pill-btn is-primary", onClick: () => openExternal(String(target.connect_url)), children: "Sign in" }) : /* @__PURE__ */ jsx26("button", { type: "submit", className: "gbo-pill-btn is-primary", disabled: busy, children: "Approve" }),
-              /* @__PURE__ */ jsx26("button", { type: "button", className: "gbo-pill-btn", disabled: busy, onClick: () => onRespond({ targets: [{ name, status: "skipped" }] }), children: "Not now" })
+                /* @__PURE__ */ jsx30("code", { children: String(target.connect_url) })
+              ] }) : target?.connect_url ? /* @__PURE__ */ jsx30("button", { type: "button", className: "gbo-pill-btn is-primary", onClick: () => openExternal(String(target.connect_url)), children: "Sign in" }) : /* @__PURE__ */ jsx30("button", { type: "submit", className: "gbo-pill-btn is-primary", disabled: busy, children: "Approve" }),
+              /* @__PURE__ */ jsx30("button", { type: "button", className: "gbo-pill-btn", disabled: busy, onClick: () => onRespond({ targets: [{ name, status: "skipped" }] }), children: "Not now" })
             ] }) : null
           ]
         },
         name
       );
     }),
-    /* @__PURE__ */ jsx26("div", { className: "gbo-card-actions", children: /* @__PURE__ */ jsx26("button", { type: "button", className: "gbo-pill-btn", disabled: busy, onClick: () => onRespond({ settled_by: "continue" }), children: "Continue" }) })
+    /* @__PURE__ */ jsx30("div", { className: "gbo-card-actions", children: /* @__PURE__ */ jsx30("button", { type: "button", className: "gbo-pill-btn", disabled: busy, onClick: () => onRespond({ settled_by: "continue" }), children: "Continue" }) })
   ] });
 }
 function WaitingCard({ waiting, bot, name, controller: controller2 }) {
   const answer = (value) => void controller2?.answerPrompt(value);
   const respond = (result) => void controller2?.respondConnection(result);
   if (waiting.kind === "clarify") {
-    return /* @__PURE__ */ jsx26(
+    return /* @__PURE__ */ jsx30(
       ChoiceCard,
       {
         questions: waiting.questions || [],
@@ -64975,70 +66472,84 @@ function WaitingCard({ waiting, bot, name, controller: controller2 }) {
         onPick: (qid, value, page) => void controller2?.pickClarify(qid, value, page),
         onPage: (page) => void controller2?.pageClarify(page),
         onAnswer: answer,
-        footer: /* @__PURE__ */ jsx26(Footer, { waiting, bot })
+        footer: /* @__PURE__ */ jsx30(Footer, { waiting, bot })
       },
       waiting.id
     );
   }
-  return /* @__PURE__ */ jsxs24("div", { className: "gbo-card is-question", role: "group", "aria-label": "Waiting for your answer", children: [
-    /* @__PURE__ */ jsx26("div", { className: "gbo-card-title", children: "Waiting for your answer" }),
-    /* @__PURE__ */ jsxs24("div", { className: "gbo-card-desc", children: [
+  return /* @__PURE__ */ jsxs28("div", { className: "gbo-card is-question", role: "group", "aria-label": "Waiting for your answer", children: [
+    /* @__PURE__ */ jsx30("div", { className: "gbo-card-title", children: "Waiting for your answer" }),
+    /* @__PURE__ */ jsxs28("div", { className: "gbo-card-desc", children: [
       name,
       " ",
       TITLES[waiting.kind] || "is waiting for you",
       waiting.kind !== "sudo" && waiting.kind !== "secret" && waiting.text ? `: ${waiting.text}` : "."
     ] }),
-    waiting.kind === "connection" ? /* @__PURE__ */ jsx26(ConnectionCard, { waiting, onRespond: respond }) : /* @__PURE__ */ jsx26(ValueCard, { waiting, onAnswer: answer }, waiting.id),
-    /* @__PURE__ */ jsx26(Footer, { waiting, bot })
+    waiting.kind === "connection" ? /* @__PURE__ */ jsx30(ConnectionCard, { waiting, onRespond: respond }) : /* @__PURE__ */ jsx30(ValueCard, { waiting, onAnswer: answer }, waiting.id),
+    /* @__PURE__ */ jsx30(Footer, { waiting, bot })
   ] });
 }
 
 // src/ui/Tools.tsx
-import * as React25 from "react";
-import { jsx as jsx27, jsxs as jsxs25 } from "react/jsx-runtime";
+import * as React29 from "react";
+import { jsx as jsx31, jsxs as jsxs29 } from "react/jsx-runtime";
 var PREVIEW_CHARS = 4e3;
 function LongText({ text: text3, label }) {
-  const [all, setAll] = React25.useState(false);
+  const [all, setAll] = React29.useState(false);
   const long = text3.length > PREVIEW_CHARS;
-  return /* @__PURE__ */ jsxs25("div", { className: "gbo-tool-block", children: [
-    /* @__PURE__ */ jsx27("div", { className: "gbo-tool-block-label", children: label }),
-    /* @__PURE__ */ jsx27("pre", { children: all || !long ? text3 : `${text3.slice(0, PREVIEW_CHARS)}…` }),
-    long ? /* @__PURE__ */ jsx27("button", { type: "button", className: "gbo-link-btn", onClick: () => setAll((v) => !v), children: all ? "Show less" : "Show all" }) : null
+  return /* @__PURE__ */ jsxs29("div", { className: "gbo-tool-block", children: [
+    /* @__PURE__ */ jsx31("div", { className: "gbo-tool-block-label", children: label }),
+    /* @__PURE__ */ jsx31("pre", { children: all || !long ? text3 : `${text3.slice(0, PREVIEW_CHARS)}…` }),
+    long ? /* @__PURE__ */ jsx31("button", { type: "button", className: "gbo-link-btn", onClick: () => setAll((v) => !v), children: all ? "Show less" : "Show all" }) : null
   ] });
 }
 function Diff({ diff }) {
-  return /* @__PURE__ */ jsxs25("div", { className: "gbo-tool-block", children: [
-    /* @__PURE__ */ jsx27("div", { className: "gbo-tool-block-label", children: "Changes" }),
-    /* @__PURE__ */ jsx27("pre", { className: "gbo-diff", children: diffLines(diff).map((line, i) => /* @__PURE__ */ jsxs25("span", { className: `is-${line.kind}`, children: [
+  return /* @__PURE__ */ jsxs29("div", { className: "gbo-tool-block", children: [
+    /* @__PURE__ */ jsx31("div", { className: "gbo-tool-block-label", children: "Changes" }),
+    /* @__PURE__ */ jsx31("pre", { className: "gbo-diff", children: diffLines(diff).map((line, i) => /* @__PURE__ */ jsxs29("span", { className: `is-${line.kind}`, children: [
       line.text,
       "\n"
     ] }, i)) })
   ] });
 }
+function RiskBadge({ risk }) {
+  if (!risk) return null;
+  const tip = riskTooltip(risk);
+  return /* @__PURE__ */ jsx31("span", { className: "gbo-risk-badge", role: "img", "aria-label": tip, title: tip, children: "⚠" });
+}
+function RiskChip({ count }) {
+  if (!count) return null;
+  const label = riskChipLabel(count);
+  return /* @__PURE__ */ jsx31("span", { className: "gbo-risk-chip", title: "Hermes flagged tool output in this turn as possibly carrying hidden instructions. Open the rows to see which.", children: label });
+}
 function ToolRow({ tool, bot }) {
-  const mark = /* @__PURE__ */ jsx27("span", { className: "gbo-tool-mark", children: tool.status === "error" ? "!" : "✓" });
-  const dur = Number(tool.duration) >= 1 ? /* @__PURE__ */ jsxs25("span", { className: "gbo-tool-dur", children: [
+  const mark = /* @__PURE__ */ jsx31("span", { className: "gbo-tool-mark", children: tool.status === "error" ? "!" : "✓" });
+  const dur = Number(tool.duration) >= 1 ? /* @__PURE__ */ jsxs29("span", { className: "gbo-tool-dur", children: [
     Math.round(tool.duration),
     "s"
   ] }) : null;
+  const risk = tool.risk ? /* @__PURE__ */ jsx31(RiskBadge, { risk: tool.risk }) : null;
+  const flagged = tool.risk ? " is-flagged" : "";
   if (!hasDetail(tool)) {
-    return /* @__PURE__ */ jsxs25("li", { className: `is-${tool.status}`, children: [
+    return /* @__PURE__ */ jsxs29("li", { className: `is-${tool.status}${flagged}`, children: [
       mark,
-      /* @__PURE__ */ jsx27("span", { className: "gbo-tool-label", title: tool.summary || tool.label, children: tool.label }),
+      /* @__PURE__ */ jsx31("span", { className: "gbo-tool-label", title: tool.summary || tool.label, children: tool.label }),
+      risk,
       dur
     ] });
   }
-  return /* @__PURE__ */ jsx27("li", { className: `is-${tool.status} has-detail`, children: /* @__PURE__ */ jsxs25("details", { className: "gbo-tool-detail", children: [
-    /* @__PURE__ */ jsxs25("summary", { children: [
+  return /* @__PURE__ */ jsx31("li", { className: `is-${tool.status} has-detail${flagged}`, children: /* @__PURE__ */ jsxs29("details", { className: "gbo-tool-detail", children: [
+    /* @__PURE__ */ jsxs29("summary", { children: [
       mark,
-      /* @__PURE__ */ jsx27("span", { className: "gbo-tool-label", title: tool.summary || tool.label, children: tool.label }),
+      /* @__PURE__ */ jsx31("span", { className: "gbo-tool-label", title: tool.summary || tool.label, children: tool.label }),
+      risk,
       dur
     ] }),
-    tool.summary ? /* @__PURE__ */ jsx27("div", { className: "gbo-card-desc", children: tool.summary }) : null,
-    tool.diff ? /* @__PURE__ */ jsx27(Diff, { diff: tool.diff }) : null,
-    tool.image ? /* @__PURE__ */ jsx27("div", { className: "gbo-media", children: /* @__PURE__ */ jsx27(OwnerMedia, { bot, item: { path: tool.image, kind: mediaKind(tool.image), name: mediaName(tool.image) } }) }) : null,
-    tool.args ? /* @__PURE__ */ jsx27(LongText, { label: "Arguments", text: tool.args }) : null,
-    tool.result ? /* @__PURE__ */ jsx27(LongText, { label: "Result", text: tool.result }) : null
+    tool.summary ? /* @__PURE__ */ jsx31("div", { className: "gbo-card-desc", children: tool.summary }) : null,
+    tool.diff ? /* @__PURE__ */ jsx31(Diff, { diff: tool.diff }) : null,
+    tool.image ? /* @__PURE__ */ jsx31("div", { className: "gbo-media", children: /* @__PURE__ */ jsx31(OwnerMedia, { bot, item: { path: tool.image, kind: mediaKind(tool.image), name: mediaName(tool.image) } }) }) : null,
+    tool.args ? /* @__PURE__ */ jsx31(LongText, { label: "Arguments", text: tool.args }) : null,
+    tool.result ? /* @__PURE__ */ jsx31(LongText, { label: "Result", text: tool.result }) : null
   ] }) });
 }
 function ToolGroup({ item, bot }) {
@@ -65046,23 +66557,24 @@ function ToolGroup({ item, bot }) {
   const done = item.tools.length - running.length;
   const secs = item.tools.reduce((sum, tool) => sum + (Number(tool.duration) || 0), 0);
   if (item.inFold) {
-    return /* @__PURE__ */ jsxs25("div", { className: "gbo-tools-wrap is-in-fold", children: [
-      done > 0 ? /* @__PURE__ */ jsx27("div", { className: "gbo-tools is-open-list", children: /* @__PURE__ */ jsx27("ul", { children: item.tools.filter((tool) => tool.status !== "running").map((tool) => /* @__PURE__ */ jsx27(ToolRow, { tool, bot }, tool.id)) }) }) : null,
-      running.map((tool) => /* @__PURE__ */ jsx27("div", { className: "gbo-activity", children: /* @__PURE__ */ jsxs25("span", { className: "gbo-shimmer", children: [
+    return /* @__PURE__ */ jsxs29("div", { className: "gbo-tools-wrap is-in-fold", children: [
+      done > 0 ? /* @__PURE__ */ jsx31("div", { className: "gbo-tools is-open-list", children: /* @__PURE__ */ jsx31("ul", { children: item.tools.filter((tool) => tool.status !== "running").map((tool) => /* @__PURE__ */ jsx31(ToolRow, { tool, bot }, tool.id)) }) }) : null,
+      running.map((tool) => /* @__PURE__ */ jsx31("div", { className: "gbo-activity", children: /* @__PURE__ */ jsxs29("span", { className: "gbo-shimmer", children: [
         tool.label,
         "…"
       ] }) }, tool.id))
     ] });
   }
-  return /* @__PURE__ */ jsxs25("div", { className: "gbo-tools-wrap", children: [
-    done > 0 ? /* @__PURE__ */ jsxs25("details", { className: "gbo-tools", children: [
-      /* @__PURE__ */ jsxs25("summary", { children: [
-        /* @__PURE__ */ jsx27(IconChevron, {}),
-        foldLabel({ done, workedMs: item.workedMs, toolSecs: secs })
+  return /* @__PURE__ */ jsxs29("div", { className: "gbo-tools-wrap", children: [
+    done > 0 ? /* @__PURE__ */ jsxs29("details", { className: "gbo-tools", children: [
+      /* @__PURE__ */ jsxs29("summary", { children: [
+        /* @__PURE__ */ jsx31(IconChevron, {}),
+        foldLabel({ done, workedMs: item.workedMs, toolSecs: secs }),
+        /* @__PURE__ */ jsx31(RiskChip, { count: riskCount(item.tools) })
       ] }),
-      /* @__PURE__ */ jsx27("ul", { children: item.tools.filter((tool) => tool.status !== "running").map((tool) => /* @__PURE__ */ jsx27(ToolRow, { tool, bot }, tool.id)) })
+      /* @__PURE__ */ jsx31("ul", { children: item.tools.filter((tool) => tool.status !== "running").map((tool) => /* @__PURE__ */ jsx31(ToolRow, { tool, bot }, tool.id)) })
     ] }) : null,
-    running.map((tool) => /* @__PURE__ */ jsx27("div", { className: "gbo-activity", children: /* @__PURE__ */ jsxs25("span", { className: "gbo-shimmer", children: [
+    running.map((tool) => /* @__PURE__ */ jsx31("div", { className: "gbo-activity", children: /* @__PURE__ */ jsxs29("span", { className: "gbo-shimmer", children: [
       tool.label,
       "…"
     ] }) }, tool.id))
@@ -65070,18 +66582,21 @@ function ToolGroup({ item, bot }) {
 }
 
 // src/ui/Work.tsx
-import * as React26 from "react";
-import { jsx as jsx28, jsxs as jsxs26 } from "react/jsx-runtime";
+import * as React30 from "react";
+import { jsx as jsx32, jsxs as jsxs30 } from "react/jsx-runtime";
 function WorkFoldRow({ item }) {
   const label = workFoldLabel({ steps: item.steps, workedMs: item.workedMs, running: item.running });
-  return /* @__PURE__ */ jsx28("div", { className: "gbo-work-fold", children: /* @__PURE__ */ jsxs26("button", { type: "button", className: `gbo-work-fold-btn${item.open ? " is-open" : ""}`, "aria-expanded": Boolean(item.open), onClick: () => toggleWorkFold(item.foldKey), children: [
-    /* @__PURE__ */ jsx28("span", { className: item.running ? "gbo-shimmer" : void 0, children: label }),
-    /* @__PURE__ */ jsx28(IconChevron, {})
-  ] }) });
+  return /* @__PURE__ */ jsxs30("div", { className: "gbo-work-fold", children: [
+    /* @__PURE__ */ jsxs30("button", { type: "button", className: `gbo-work-fold-btn${item.open ? " is-open" : ""}`, "aria-expanded": Boolean(item.open), onClick: () => toggleWorkFold(item.foldKey), children: [
+      /* @__PURE__ */ jsx32("span", { className: item.running ? "gbo-shimmer" : void 0, children: label }),
+      /* @__PURE__ */ jsx32(IconChevron, {})
+    ] }),
+    /* @__PURE__ */ jsx32(RiskChip, { count: Number(item.warnings) || 0 })
+  ] });
 }
 function useNow(on) {
-  const [now, setNow] = React26.useState(() => Date.now());
-  React26.useEffect(() => {
+  const [now, setNow] = React30.useState(() => Date.now());
+  React30.useEffect(() => {
     if (!on) return void 0;
     setNow(Date.now());
     const id = setInterval(() => setNow(Date.now()), 1e3);
@@ -65097,9 +66612,9 @@ function peerRow(name, bot) {
 function HelperCard({ item, bot, controller: controller2 }) {
   const working = item.state === "working";
   const now = useNow(working && Boolean(item.startedAt));
-  const [stopping, setStopping] = React26.useState(false);
-  const [stopFailed, setStopFailed] = React26.useState(false);
-  React26.useEffect(() => {
+  const [stopping, setStopping] = React30.useState(false);
+  const [stopFailed, setStopFailed] = React30.useState(false);
+  React30.useEffect(() => {
     if (!working) setStopping(false);
   }, [working]);
   const time2 = helperTime(item, now);
@@ -65116,48 +66631,75 @@ function HelperCard({ item, bot, controller: controller2 }) {
       }
     });
   };
-  return /* @__PURE__ */ jsxs26("div", { className: `gbo-helper is-${item.state}`, role: "group", "aria-label": `${item.source === "bot" ? "Message to" : "Helper:"} ${name}`, children: [
-    /* @__PURE__ */ jsxs26("div", { className: "gbo-helper-head", children: [
-      /* @__PURE__ */ jsx28("span", { className: "gbo-helper-avatar", "aria-hidden": "true", children: peer ? /* @__PURE__ */ jsx28(BotAvatar, { shapeKey: rowKey(peer), name: peer.name, meta: metaFor(peer), size: 24, working }) : item.source === "bot" ? /* @__PURE__ */ jsx28(BotAvatar, { name: String(item.bot || "?"), meta: null, size: 24, working }) : /* @__PURE__ */ jsx28(IconSpark, {}) }),
-      /* @__PURE__ */ jsxs26("span", { className: "gbo-helper-titles", children: [
-        /* @__PURE__ */ jsx28("span", { className: "gbo-helper-name", children: item.source === "bot" ? `Message to ${name}` : name }),
-        /* @__PURE__ */ jsx28("span", { className: "gbo-helper-task", title: item.task, children: item.task })
+  return /* @__PURE__ */ jsxs30("div", { className: `gbo-helper is-${item.state}`, role: "group", "aria-label": `${item.source === "bot" ? "Message to" : "Helper:"} ${name}`, children: [
+    /* @__PURE__ */ jsxs30("div", { className: "gbo-helper-head", children: [
+      /* @__PURE__ */ jsx32("span", { className: "gbo-helper-avatar", "aria-hidden": "true", children: peer ? /* @__PURE__ */ jsx32(BotAvatar, { shapeKey: rowKey(peer), name: peer.name, meta: metaFor(peer), size: 24, working }) : item.source === "bot" ? /* @__PURE__ */ jsx32(BotAvatar, { name: String(item.bot || "?"), meta: null, size: 24, working }) : /* @__PURE__ */ jsx32(IconSpark, {}) }),
+      /* @__PURE__ */ jsxs30("span", { className: "gbo-helper-titles", children: [
+        /* @__PURE__ */ jsx32("span", { className: "gbo-helper-name", children: item.source === "bot" ? `Message to ${name}` : name }),
+        /* @__PURE__ */ jsx32("span", { className: "gbo-helper-task", title: item.task, children: item.task })
       ] }),
-      /* @__PURE__ */ jsxs26("span", { className: "gbo-helper-status", role: "status", children: [
-        /* @__PURE__ */ jsx28("span", { className: "gbo-helper-dot", "aria-hidden": "true" }),
-        /* @__PURE__ */ jsx28("span", { className: working ? "gbo-shimmer" : void 0, children: stopping ? "Stopping…" : helperStateLabel(item.state, item.source) }),
-        time2 ? /* @__PURE__ */ jsx28("span", { className: "gbo-helper-time", children: time2 }) : null
+      /* @__PURE__ */ jsxs30("span", { className: "gbo-helper-status", role: "status", children: [
+        /* @__PURE__ */ jsx32("span", { className: "gbo-helper-dot", "aria-hidden": "true" }),
+        /* @__PURE__ */ jsx32("span", { className: working ? "gbo-shimmer" : void 0, children: stopping ? "Stopping…" : helperStateLabel(item.state, item.source) }),
+        time2 ? /* @__PURE__ */ jsx32("span", { className: "gbo-helper-time", children: time2 }) : null
       ] }),
-      working && item.stopId ? /* @__PURE__ */ jsx28("button", { type: "button", className: "gbo-pill-btn gbo-helper-stop", disabled: stopping, onClick: stop2, children: "Stop" }) : null
+      working && item.stopId ? /* @__PURE__ */ jsx32("button", { type: "button", className: "gbo-pill-btn gbo-helper-stop", disabled: stopping, onClick: stop2, children: "Stop" }) : null
     ] }),
-    stopFailed ? /* @__PURE__ */ jsx28("div", { className: "gbo-card-error gbo-helper-error", children: "Hermes could not stop it; it may have just finished." }) : null,
-    item.answer ? /* @__PURE__ */ jsxs26("details", { className: "gbo-helper-detail", children: [
-      /* @__PURE__ */ jsxs26("summary", { children: [
-        /* @__PURE__ */ jsx28(IconChevron, {}),
+    stopFailed ? /* @__PURE__ */ jsx32("div", { className: "gbo-card-error gbo-helper-error", children: "Hermes could not stop it; it may have just finished." }) : null,
+    item.answer ? /* @__PURE__ */ jsxs30("details", { className: "gbo-helper-detail", children: [
+      /* @__PURE__ */ jsxs30("summary", { children: [
+        /* @__PURE__ */ jsx32(IconChevron, {}),
         item.source === "bot" ? "Reply" : "Answer"
       ] }),
-      /* @__PURE__ */ jsx28("div", { className: "gbo-helper-answer", children: item.answer })
+      /* @__PURE__ */ jsx32("div", { className: "gbo-helper-answer", children: item.answer })
     ] }) : null
   ] });
 }
 function TurnFiles({ item, bot }) {
   const files = item.files.filter((file) => file.kind === "file");
   const media = item.files.filter((file) => file.kind !== "file");
-  return /* @__PURE__ */ jsxs26("div", { className: "gbo-msg is-bot gbo-turn-files", role: "group", "aria-label": "Files from this reply", children: [
-    /* @__PURE__ */ jsx28(MediaStrip, { bot, media }),
-    /* @__PURE__ */ jsx28(FileCards, { bot, files })
+  return /* @__PURE__ */ jsxs30("div", { className: "gbo-msg is-bot gbo-turn-files", role: "group", "aria-label": "Files from this reply", children: [
+    /* @__PURE__ */ jsx32(MediaStrip, { bot, media }),
+    /* @__PURE__ */ jsx32(FileCards, { bot, files })
   ] });
 }
 
+// src/core/userMarkdown.js
+var MARKDOWN_HINT = /[*_`~>#|[\]]|https?:\/\/|^\s*(?:[-+]|\d+[.)])\s/m;
+var FENCE = /^\s*(`{3,}|~{3,})/;
+function looksLikeMarkdown(text3) {
+  return MARKDOWN_HINT.test(String(text3 || ""));
+}
+function keepLineBreaks(text3) {
+  const lines = String(text3 || "").replace(/\r\n?/g, "\n").split("\n");
+  let fence = "";
+  const out = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const mark = FENCE.exec(line);
+    if (mark) {
+      if (!fence) fence = mark[1][0];
+      else if (mark[1][0] === fence) fence = "";
+      out.push(line);
+      continue;
+    }
+    const next = lines[i + 1];
+    const last = i === lines.length - 1;
+    if (fence || last || !line.trim() || next === void 0 || !next.trim() || FENCE.test(next)) out.push(line);
+    else out.push(`${line.replace(/\s+$/, "")}  `);
+  }
+  return out.join("\n");
+}
+
 // src/ui/Chat.tsx
-import { Fragment as Fragment15, jsx as jsx29, jsxs as jsxs27 } from "react/jsx-runtime";
+import { Fragment as Fragment17, jsx as jsx33, jsxs as jsxs31 } from "react/jsx-runtime";
 function Thinking({ text: text3 }) {
-  return /* @__PURE__ */ jsxs27("details", { className: "gbo-think", children: [
-    /* @__PURE__ */ jsxs27("summary", { children: [
-      /* @__PURE__ */ jsx29(IconChevron, {}),
+  return /* @__PURE__ */ jsxs31("details", { className: "gbo-think", children: [
+    /* @__PURE__ */ jsxs31("summary", { children: [
+      /* @__PURE__ */ jsx33(IconChevron, {}),
       "Thought"
     ] }),
-    /* @__PURE__ */ jsx29("div", { className: "gbo-think-body", children: text3 })
+    /* @__PURE__ */ jsx33("div", { className: "gbo-think-body", children: text3 })
   ] });
 }
 function ApprovalCard2({ item, onAnswer }) {
@@ -65167,26 +66709,26 @@ function ApprovalCard2({ item, onAnswer }) {
   const ok = item.status === "answered" && item.answer !== "deny";
   const sandbox = item.approvalKind === "access" || item.approvalKind === "network";
   const namesNothing = approvalNamesNothing(item);
-  return /* @__PURE__ */ jsxs27("div", { className: `card${pending ? "" : " is-resolved"}`, role: "group", "aria-label": "Approval needed", "data-approval-kind": item.approvalKind || "command", children: [
-    /* @__PURE__ */ jsx29("div", { className: "card__head", children: /* @__PURE__ */ jsxs27("div", { className: "card__titles", children: [
-      /* @__PURE__ */ jsx29("div", { className: "card__title", children: approvalTitle(item) }),
-      item.description && !sandbox ? /* @__PURE__ */ jsx29("div", { className: "card__sub", children: item.description }) : null
+  return /* @__PURE__ */ jsxs31("div", { className: `card${pending ? "" : " is-resolved"}`, role: "group", "aria-label": "Approval needed", "data-approval-kind": item.approvalKind || "command", children: [
+    /* @__PURE__ */ jsx33("div", { className: "card__head", children: /* @__PURE__ */ jsxs31("div", { className: "card__titles", children: [
+      /* @__PURE__ */ jsx33("div", { className: "card__title", children: approvalTitle(item) }),
+      item.description && !sandbox ? /* @__PURE__ */ jsx33("div", { className: "card__sub", children: item.description }) : null
     ] }) }),
-    item.approvalKind === "access" && item.target ? /* @__PURE__ */ jsxs27("div", { className: "card__body gbo-approval-target", children: [
-      /* @__PURE__ */ jsx29("code", { children: item.target.path }),
-      item.target.access ? /* @__PURE__ */ jsx29("div", { className: "card__sub", children: accessLevelLabel(item.target.access) }) : null
-    ] }) : item.approvalKind === "network" && item.target ? /* @__PURE__ */ jsxs27("div", { className: "card__body gbo-approval-target", children: [
-      /* @__PURE__ */ jsx29("code", { children: item.target.label || item.target.host }),
-      item.target.label ? /* @__PURE__ */ jsx29("div", { className: "card__sub", children: item.target.host }) : null
-    ] }) : namesNothing ? /* @__PURE__ */ jsx29("div", { className: "card__body gbo-approval-target", children: /* @__PURE__ */ jsxs27("div", { className: "card__sub", children: [
+    item.approvalKind === "access" && item.target ? /* @__PURE__ */ jsxs31("div", { className: "card__body gbo-approval-target", children: [
+      /* @__PURE__ */ jsx33("code", { children: item.target.path }),
+      item.target.access ? /* @__PURE__ */ jsx33("div", { className: "card__sub", children: accessLevelLabel(item.target.access) }) : null
+    ] }) : item.approvalKind === "network" && item.target ? /* @__PURE__ */ jsxs31("div", { className: "card__body gbo-approval-target", children: [
+      /* @__PURE__ */ jsx33("code", { children: item.target.label || item.target.host }),
+      item.target.label ? /* @__PURE__ */ jsx33("div", { className: "card__sub", children: item.target.host }) : null
+    ] }) : namesNothing ? /* @__PURE__ */ jsx33("div", { className: "card__body gbo-approval-target", children: /* @__PURE__ */ jsxs31("div", { className: "card__sub", children: [
       "The request names no ",
       item.approvalKind === "access" ? "folder" : "site",
       ", so it can only be denied."
-    ] }) }) : sandbox && item.description ? /* @__PURE__ */ jsx29("div", { className: "card__sub", children: item.description }) : null,
-    sandbox && item.risk ? /* @__PURE__ */ jsx29("div", { className: "card__sub gbo-approval-risk", children: item.risk }) : null,
-    item.command && !sandbox ? /* @__PURE__ */ jsx29("div", { className: "card__body", children: /* @__PURE__ */ jsx29("code", { children: item.command }) }) : null,
-    sandbox && pending && item.choices.includes("once") ? /* @__PURE__ */ jsx29("div", { className: "card__sub gbo-approval-hint", children: "Allow lasts until the sandbox is switched off." }) : null,
-    pending ? /* @__PURE__ */ jsx29("div", { className: "card__actions", children: item.choices.map((choice) => /* @__PURE__ */ jsx29(
+    ] }) }) : sandbox && item.description ? /* @__PURE__ */ jsx33("div", { className: "card__sub", children: item.description }) : null,
+    sandbox && item.risk ? /* @__PURE__ */ jsx33("div", { className: "card__sub gbo-approval-risk", children: item.risk }) : null,
+    item.command && !sandbox ? /* @__PURE__ */ jsx33("div", { className: "card__body", children: /* @__PURE__ */ jsx33("code", { children: item.command }) }) : null,
+    sandbox && pending && item.choices.includes("once") ? /* @__PURE__ */ jsx33("div", { className: "card__sub gbo-approval-hint", children: "Allow lasts until the sandbox is switched off." }) : null,
+    pending ? /* @__PURE__ */ jsx33("div", { className: "card__actions", children: item.choices.map((choice) => /* @__PURE__ */ jsx33(
       "button",
       {
         type: "button",
@@ -65196,11 +66738,11 @@ function ApprovalCard2({ item, onAnswer }) {
         children: choiceLabel(item, choice)
       },
       choice
-    )) }) : /* @__PURE__ */ jsxs27("div", { className: `card__outcome${ok ? " is-ok" : ""}`, children: [
+    )) }) : /* @__PURE__ */ jsxs31("div", { className: `card__outcome${ok ? " is-ok" : ""}`, children: [
       ok ? "✓ " : "",
       stateText
     ] }),
-    item.error ? /* @__PURE__ */ jsx29("div", { className: "card__error gbo-card-error", children: item.error }) : null
+    item.error ? /* @__PURE__ */ jsx33("div", { className: "card__error gbo-card-error", children: item.error }) : null
   ] });
 }
 function UserMeta({
@@ -65213,45 +66755,45 @@ function UserMeta({
     if (item.delivery !== "not-sent") {
       const status = !item.checked ? "Delivery unknown: checking the chat history…" : item.checkFailed ? "Delivery unknown: the chat history could not be read." : "Delivery unknown: not in the chat history yet. It may still be queued.";
       if (item.idempotent) {
-        return /* @__PURE__ */ jsxs27("div", { className: "gbo-msg-meta gbo-msg-failed", children: [
-          /* @__PURE__ */ jsxs27("span", { children: [
+        return /* @__PURE__ */ jsxs31("div", { className: "gbo-msg-meta gbo-msg-failed", children: [
+          /* @__PURE__ */ jsxs31("span", { children: [
             status,
             " Retrying is safe: Hermes recognises this message and never runs it twice."
           ] }),
-          /* @__PURE__ */ jsx29("button", { type: "button", className: "gbo-pill-btn", onClick: () => onRetry(item.id), children: "Retry" }),
-          item.checked ? /* @__PURE__ */ jsx29("button", { type: "button", className: "gbo-pill-btn", onClick: () => onRecheck(item.id), children: "Check again" }) : null
+          /* @__PURE__ */ jsx33("button", { type: "button", className: "gbo-pill-btn", onClick: () => onRetry(item.id), children: "Retry" }),
+          item.checked ? /* @__PURE__ */ jsx33("button", { type: "button", className: "gbo-pill-btn", onClick: () => onRecheck(item.id), children: "Check again" }) : null
         ] });
       }
-      return /* @__PURE__ */ jsxs27("div", { className: "gbo-msg-meta gbo-msg-failed", children: [
-        /* @__PURE__ */ jsxs27("span", { children: [
+      return /* @__PURE__ */ jsxs31("div", { className: "gbo-msg-meta gbo-msg-failed", children: [
+        /* @__PURE__ */ jsxs31("span", { children: [
           status,
           " It is not sent again from here, so it cannot run twice."
         ] }),
-        item.checked ? /* @__PURE__ */ jsx29("button", { type: "button", className: "gbo-pill-btn", onClick: () => onRecheck(item.id), children: "Check again" }) : null,
-        /* @__PURE__ */ jsx29("button", { type: "button", className: "gbo-pill-btn", onClick: onOpen, children: "Open in Hermes Bot Mode" })
+        item.checked ? /* @__PURE__ */ jsx33("button", { type: "button", className: "gbo-pill-btn", onClick: () => onRecheck(item.id), children: "Check again" }) : null,
+        /* @__PURE__ */ jsx33("button", { type: "button", className: "gbo-pill-btn", onClick: onOpen, children: "Open in Hermes Bot Mode" })
       ] });
     }
-    return /* @__PURE__ */ jsxs27("div", { className: "gbo-msg-meta gbo-msg-failed", children: [
+    return /* @__PURE__ */ jsxs31("div", { className: "gbo-msg-meta gbo-msg-failed", children: [
       "Not sent: ",
       item.failed,
-      /* @__PURE__ */ jsx29("button", { type: "button", className: "gbo-pill-btn", onClick: () => onRetry(item.id), children: "Retry" })
+      /* @__PURE__ */ jsx33("button", { type: "button", className: "gbo-pill-btn", onClick: () => onRetry(item.id), children: "Retry" })
     ] });
   }
   if (item.receipt === "unknown") {
-    return /* @__PURE__ */ jsx29("div", { className: "gbo-msg-meta gbo-msg-failed", children: "Hermes accepted this message but lost track of it, so it will not run." });
+    return /* @__PURE__ */ jsx33("div", { className: "gbo-msg-meta gbo-msg-failed", children: "Hermes accepted this message but lost track of it, so it will not run." });
   }
-  if (item.receipt === "terminal") return /* @__PURE__ */ jsx29("div", { className: "gbo-msg-meta", children: "Already delivered" });
+  if (item.receipt === "terminal") return /* @__PURE__ */ jsx33("div", { className: "gbo-msg-meta", children: "Already delivered" });
   if (item.pending || item.receipt === "queued" || item.receipt === "steered" || item.receipt === "redirected") {
-    return /* @__PURE__ */ jsx29("div", { className: "gbo-msg-meta", children: item.pending ? "Sending…" : item.receipt === "queued" ? "Queued after the current reply" : "Sent to the running reply" });
+    return /* @__PURE__ */ jsx33("div", { className: "gbo-msg-meta", children: item.pending ? "Sending…" : item.receipt === "queued" ? "Queued after the current reply" : "Sent to the running reply" });
   }
   return null;
 }
 var STREAM_RENDER_MS = 60;
 function useStreamText(text3, streaming) {
-  const [shown, setShown] = React27.useState(text3);
-  const latest = React27.useRef(text3);
+  const [shown, setShown] = React31.useState(text3);
+  const latest = React31.useRef(text3);
   latest.current = text3;
-  React27.useEffect(() => {
+  React31.useEffect(() => {
     if (!streaming) return void 0;
     setShown(latest.current);
     const id = setInterval(() => setShown((current) => current === latest.current ? current : latest.current), STREAM_RENDER_MS);
@@ -65260,23 +66802,23 @@ function useStreamText(text3, streaming) {
   return streaming ? shown : text3;
 }
 function DirectivePlaceholder({ pending }) {
-  return /* @__PURE__ */ jsx29("div", { className: "gbo-directive is-pending", "aria-hidden": "true", children: pending.name === "preview" ? /* @__PURE__ */ jsx29("div", { className: "gbo-preview is-loading is-pending", style: { height: previewStartHeight(pending.attrs?.height) } }) : /* @__PURE__ */ jsx29("div", { className: "gbo-dcard is-loading is-pending", children: /* @__PURE__ */ jsx29("span", { className: "gbo-dcard-skeleton" }) }) });
+  return /* @__PURE__ */ jsx33("div", { className: "gbo-directive is-pending", "aria-hidden": "true", children: pending.name === "preview" ? /* @__PURE__ */ jsx33("div", { className: "gbo-preview is-loading is-pending", style: { height: previewStartHeight(pending.attrs?.height) } }) : /* @__PURE__ */ jsx33("div", { className: "gbo-dcard is-loading is-pending", children: /* @__PURE__ */ jsx33("span", { className: "gbo-dcard-skeleton" }) }) });
 }
 function AssistantBody({ item, bot, pos }) {
   const streaming = Boolean(item.streaming);
   const shown = useStreamText(item.text, streaming);
-  const safe = React27.useMemo(() => streaming ? streamSafeParts(shown) : null, [streaming, shown]);
+  const safe = React31.useMemo(() => streaming ? streamSafeParts(shown) : null, [streaming, shown]);
   const text3 = safe ? safe.text : item.text;
   const { segments: found, scope } = useDirectiveSegments(text3);
-  const segments = React27.useMemo(() => found && scope ? found : [{ kind: "prose", text: text3 }], [found, scope, text3]);
-  const time2 = React27.useMemo(() => item.at ? /* @__PURE__ */ jsx29("span", { className: "bubble__time", children: clock(item.at) }) : null, [item.at]);
+  const segments = React31.useMemo(() => found && scope ? found : [{ kind: "prose", text: text3 }], [found, scope, text3]);
+  const time2 = React31.useMemo(() => item.at ? /* @__PURE__ */ jsx33("span", { className: "bubble__time", children: clock(item.at) }) : null, [item.at]);
   const poll = Boolean(scope?.recent.has(item.id));
-  const body = React27.useMemo(() => {
+  const body = React31.useMemo(() => {
     const lastProse = segments.map((segment) => segment.kind).lastIndexOf("prose");
     let prose = 0;
     let directives = 0;
     return segments.map(
-      (segment, index) => segment.kind === "prose" ? /* @__PURE__ */ jsx29(
+      (segment, index) => segment.kind === "prose" ? /* @__PURE__ */ jsx33(
         BotProse,
         {
           bot,
@@ -65286,33 +66828,33 @@ function AssistantBody({ item, bot, pos }) {
           streaming: streaming && index === lastProse
         },
         `p${prose++}`
-      ) : /* @__PURE__ */ jsx29(DirectiveBlock, { segment, poll, scope }, `d${directives++}`)
+      ) : /* @__PURE__ */ jsx33(DirectiveBlock, { segment, poll, scope }, `d${directives++}`)
     );
   }, [segments, bot, pos, time2, streaming, poll, scope]);
-  const placeholder = React27.useMemo(() => safe?.pending && scope ? /* @__PURE__ */ jsx29(DirectivePlaceholder, { pending: safe.pending }) : null, [safe, scope]);
-  return /* @__PURE__ */ jsxs27(Fragment15, { children: [
+  const placeholder = React31.useMemo(() => safe?.pending && scope ? /* @__PURE__ */ jsx33(DirectivePlaceholder, { pending: safe.pending }) : null, [safe, scope]);
+  return /* @__PURE__ */ jsxs31(Fragment17, { children: [
     body,
     placeholder
   ] });
 }
 function AsideCard({ item, controller: controller2 }) {
-  return /* @__PURE__ */ jsxs27("div", { className: "gbo-aside", role: "group", "aria-label": "Side answer, not part of the chat", children: [
-    /* @__PURE__ */ jsxs27("div", { className: "gbo-aside-head", children: [
-      /* @__PURE__ */ jsx29("span", { className: "gbo-aside-title", children: "/btw" }),
-      /* @__PURE__ */ jsx29("span", { className: "gbo-aside-sub", children: "Side answer" }),
-      /* @__PURE__ */ jsx29("button", { type: "button", className: "icon-btn gbo-aside-close", "aria-label": "Dismiss side answer", title: "Dismiss", onClick: () => controller2?.dismissAside?.(item.id), children: /* @__PURE__ */ jsx29(IconX, {}) })
+  return /* @__PURE__ */ jsxs31("div", { className: "gbo-aside", role: "group", "aria-label": "Side answer, not part of the chat", children: [
+    /* @__PURE__ */ jsxs31("div", { className: "gbo-aside-head", children: [
+      /* @__PURE__ */ jsx33("span", { className: "gbo-aside-title", children: "/btw" }),
+      /* @__PURE__ */ jsx33("span", { className: "gbo-aside-sub", children: "Side answer" }),
+      /* @__PURE__ */ jsx33("button", { type: "button", className: "icon-btn gbo-aside-close", "aria-label": "Dismiss side answer", title: "Dismiss", onClick: () => controller2?.dismissAside?.(item.id), children: /* @__PURE__ */ jsx33(IconX, {}) })
     ] }),
-    item.question ? /* @__PURE__ */ jsx29("div", { className: "gbo-aside-question", children: item.question }) : null,
-    /* @__PURE__ */ jsx29("div", { className: "gbo-aside-rule", "aria-hidden": "true" }),
-    item.running ? /* @__PURE__ */ jsx29("div", { className: "gbo-shimmer gbo-aside-wait", children: "Thinking…" }) : item.error ? /* @__PURE__ */ jsx29("div", { className: "gbo-card-error", role: "alert", children: item.error }) : /* @__PURE__ */ jsx29("div", { className: "gbo-aside-text", children: item.text || "No answer." }),
-    /* @__PURE__ */ jsx29("div", { className: "gbo-aside-note", children: "Not part of the chat" })
+    item.question ? /* @__PURE__ */ jsx33("div", { className: "gbo-aside-question", children: item.question }) : null,
+    /* @__PURE__ */ jsx33("div", { className: "gbo-aside-rule", "aria-hidden": "true" }),
+    item.running ? /* @__PURE__ */ jsx33("div", { className: "gbo-shimmer gbo-aside-wait", children: "Thinking…" }) : item.error ? /* @__PURE__ */ jsx33("div", { className: "gbo-card-error", role: "alert", children: item.error }) : /* @__PURE__ */ jsx33("div", { className: "gbo-aside-text", children: item.text || "No answer." }),
+    /* @__PURE__ */ jsx33("div", { className: "gbo-aside-note", children: "Not part of the chat" })
   ] });
 }
 function TurnErrorCard({ item, bot, controller: controller2 }) {
-  const [open, setOpen] = React27.useState(false);
-  const [starting, setStarting] = React27.useState(false);
-  const pressed = React27.useRef(false);
-  React27.useEffect(() => {
+  const [open, setOpen] = React31.useState(false);
+  const [starting, setStarting] = React31.useState(false);
+  const pressed = React31.useRef(false);
+  React31.useEffect(() => {
     if (!item.retrying) pressed.current = false;
   }, [item.retrying, item.id]);
   const retry = () => {
@@ -65322,13 +66864,13 @@ function TurnErrorCard({ item, bot, controller: controller2 }) {
     void Promise.resolve(controller2.retryTurn(item.id, item.prompt)).finally(() => setStarting(false));
   };
   const busy = item.retrying || starting;
-  return /* @__PURE__ */ jsxs27("div", { className: "gbo-turn-error", role: "group", "aria-label": "Reply failed", children: [
-    /* @__PURE__ */ jsx29("div", { className: "gbo-turn-error-title", children: item.stillFailing ? `${STILL_FAILING_TITLE}.` : FAILED_TITLE }),
-    /* @__PURE__ */ jsxs27("div", { className: "gbo-turn-error-actions", children: [
-      item.stillFailing ? /* @__PURE__ */ jsx29("button", { type: "button", className: "gbo-pill-btn is-primary", onClick: () => newChatWith(bot), children: "Start a new chat" }) : /* @__PURE__ */ jsx29("button", { type: "button", className: "gbo-pill-btn is-primary", disabled: busy || !item.canRetry, "aria-busy": busy || void 0, onClick: retry, children: busy ? "Trying again…" : "Try again" }),
-      item.detail ? /* @__PURE__ */ jsx29("button", { type: "button", className: "gbo-link-btn gbo-turn-error-toggle", "aria-expanded": open, onClick: () => setOpen(!open), children: "Details" }) : null
+  return /* @__PURE__ */ jsxs31("div", { className: "gbo-turn-error", role: "group", "aria-label": "Reply failed", children: [
+    /* @__PURE__ */ jsx33("div", { className: "gbo-turn-error-title", children: item.stillFailing ? `${STILL_FAILING_TITLE}.` : FAILED_TITLE }),
+    /* @__PURE__ */ jsxs31("div", { className: "gbo-turn-error-actions", children: [
+      item.stillFailing ? /* @__PURE__ */ jsx33("button", { type: "button", className: "gbo-pill-btn is-primary", onClick: () => newChatWith(bot), children: "Start a new chat" }) : /* @__PURE__ */ jsx33("button", { type: "button", className: "gbo-pill-btn is-primary", disabled: busy || !item.canRetry, "aria-busy": busy || void 0, onClick: retry, children: busy ? "Trying again…" : "Try again" }),
+      item.detail ? /* @__PURE__ */ jsx33("button", { type: "button", className: "gbo-link-btn gbo-turn-error-toggle", "aria-expanded": open, onClick: () => setOpen(!open), children: "Details" }) : null
     ] }),
-    item.detail ? /* @__PURE__ */ jsx29("div", { className: "gbo-turn-error-detail", hidden: !open, children: item.detail }) : null
+    item.detail ? /* @__PURE__ */ jsx33("div", { className: "gbo-turn-error-detail", hidden: !open, children: item.detail }) : null
   ] });
 }
 function Item({
@@ -65346,56 +66888,56 @@ function Item({
   const react = (emoji) => void controller2?.react(item.id, emoji);
   switch (item.kind) {
     case "divider":
-      return /* @__PURE__ */ jsx29("div", { className: "divider gbo-divider", children: item.label });
+      return /* @__PURE__ */ jsx33("div", { className: "divider gbo-divider", children: item.label });
     case "new":
-      return /* @__PURE__ */ jsx29(NewLine, {});
+      return /* @__PURE__ */ jsx33(NewLine, {});
     case "user":
-      return /* @__PURE__ */ jsxs27("div", { className: "gbo-msg is-user", ...{ [ANCHOR_ATTR]: String(item.renderKey ?? item.id) }, children: [
-        item.attachments?.length ? /* @__PURE__ */ jsx29("div", { className: "gbo-attach-chips", children: item.attachments.map((a2, i) => /* @__PURE__ */ jsx29("span", { className: "gbo-chip", children: a2.name || a2.kind }, i)) }) : null,
-        item.text ? /* @__PURE__ */ jsxs27("div", { className: "bubble-wrap is-right", children: [
-          /* @__PURE__ */ jsx29("div", { className: `bubble is-user${pos}`, children: /* @__PURE__ */ jsx29("div", { className: "bubble__plain", children: item.text }) }),
-          item.at ? /* @__PURE__ */ jsx29("span", { className: "bubble__time", children: clock(item.at) }) : null
+      return /* @__PURE__ */ jsxs31("div", { className: "gbo-msg is-user", ...{ [ANCHOR_ATTR]: String(item.renderKey ?? item.id) }, children: [
+        item.attachments?.length ? /* @__PURE__ */ jsx33("div", { className: "gbo-attach-chips", children: item.attachments.map((a2, i) => /* @__PURE__ */ jsx33("span", { className: "gbo-chip", children: a2.name || a2.kind }, i)) }) : null,
+        item.text ? /* @__PURE__ */ jsxs31("div", { className: "bubble-wrap is-right", children: [
+          /* @__PURE__ */ jsx33("div", { className: `bubble is-user${pos}`, children: /* @__PURE__ */ jsx33(UserText, { text: item.text }) }),
+          item.at ? /* @__PURE__ */ jsx33("span", { className: "bubble__time", children: clock(item.at) }) : null
         ] }) : null,
-        /* @__PURE__ */ jsx29(Reactions, { item, onReact: react }),
-        /* @__PURE__ */ jsx29(UserMeta, { item, onRetry, onRecheck, onOpen }),
-        /* @__PURE__ */ jsx29(UserActions, { item, controller: controller2, busy, onPrefill })
+        /* @__PURE__ */ jsx33(Reactions, { item, onReact: react }),
+        /* @__PURE__ */ jsx33(UserMeta, { item, onRetry, onRecheck, onOpen }),
+        /* @__PURE__ */ jsx33(UserActions, { item, controller: controller2, busy, onPrefill })
       ] });
     case "assistant":
-      return /* @__PURE__ */ jsxs27("div", { className: "gbo-msg is-bot", ...{ [ANCHOR_ATTR]: String(item.renderKey ?? item.id) }, children: [
-        item.reasoning ? /* @__PURE__ */ jsx29(Thinking, { text: item.reasoning }) : null,
-        item.text ? /* @__PURE__ */ jsx29(AssistantBody, { item, bot, pos }) : null,
-        /* @__PURE__ */ jsx29(Reactions, { item, onReact: react }),
-        item.text && !item.streaming ? /* @__PURE__ */ jsx29(AssistantActions, { item, controller: controller2, busy }) : null
+      return /* @__PURE__ */ jsxs31("div", { className: "gbo-msg is-bot", ...{ [ANCHOR_ATTR]: String(item.renderKey ?? item.id) }, children: [
+        item.reasoning ? /* @__PURE__ */ jsx33(Thinking, { text: item.reasoning }) : null,
+        item.text ? /* @__PURE__ */ jsx33(AssistantBody, { item, bot, pos }) : null,
+        /* @__PURE__ */ jsx33(Reactions, { item, onReact: react }),
+        item.text && !item.streaming ? /* @__PURE__ */ jsx33(AssistantActions, { item, controller: controller2, busy }) : null
       ] });
     case "tools":
-      return /* @__PURE__ */ jsx29(ToolGroup, { item, bot });
+      return /* @__PURE__ */ jsx33(ToolGroup, { item, bot });
     case "work-fold":
-      return /* @__PURE__ */ jsx29(WorkFoldRow, { item });
+      return /* @__PURE__ */ jsx33(WorkFoldRow, { item });
     case "helper":
-      return /* @__PURE__ */ jsx29(HelperCard, { item, bot, controller: controller2 });
+      return /* @__PURE__ */ jsx33(HelperCard, { item, bot, controller: controller2 });
     case "turn-files":
-      return /* @__PURE__ */ jsx29(TurnFiles, { item, bot });
+      return /* @__PURE__ */ jsx33(TurnFiles, { item, bot });
     case "approval":
-      return /* @__PURE__ */ jsx29(ApprovalCard2, { item, onAnswer });
+      return /* @__PURE__ */ jsx33(ApprovalCard2, { item, onAnswer });
     case "email-draft":
-      return /* @__PURE__ */ jsx29(EmailDraftCard, { item, bot, controller: controller2 });
+      return /* @__PURE__ */ jsx33(EmailDraftCard, { item, bot, controller: controller2 });
     case "clarify":
-      return /* @__PURE__ */ jsx29(SettledChoiceCard, { item });
+      return /* @__PURE__ */ jsx33(SettledChoiceCard, { item });
     case "notice":
-      return /* @__PURE__ */ jsx29("div", { className: "system-event gbo-notice", title: item.title || void 0, children: item.text });
+      return /* @__PURE__ */ jsx33("div", { className: "system-event gbo-notice", title: item.title || void 0, children: item.text });
     case "command":
-      return /* @__PURE__ */ jsxs27("div", { className: `gbo-command${item.error ? " is-error" : ""}`, role: "status", children: [
-        /* @__PURE__ */ jsx29("div", { className: "gbo-command-head", children: item.command }),
-        item.running ? /* @__PURE__ */ jsx29("div", { className: "gbo-shimmer", children: "Running…" }) : item.output ? /* @__PURE__ */ jsx29("pre", { children: item.output }) : null
+      return /* @__PURE__ */ jsxs31("div", { className: `gbo-command${item.error ? " is-error" : ""}`, role: "status", children: [
+        /* @__PURE__ */ jsx33("div", { className: "gbo-command-head", children: item.command }),
+        item.running ? /* @__PURE__ */ jsx33("div", { className: "gbo-shimmer", children: "Running…" }) : item.output ? /* @__PURE__ */ jsx33("pre", { children: item.output }) : null
       ] });
     case "aside":
-      return /* @__PURE__ */ jsx29(AsideCard, { item, controller: controller2 });
+      return /* @__PURE__ */ jsx33(AsideCard, { item, controller: controller2 });
     case "error":
-      return /* @__PURE__ */ jsx29("div", { className: "notice is-error gbo-error", children: item.text });
+      return /* @__PURE__ */ jsx33("div", { className: "notice is-error gbo-error", children: item.text });
     case "turn-error":
-      return /* @__PURE__ */ jsx29(TurnErrorCard, { item, bot, controller: controller2 });
+      return /* @__PURE__ */ jsx33(TurnErrorCard, { item, bot, controller: controller2 });
     case "undo-note":
-      return /* @__PURE__ */ jsx29("div", { className: "system-event gbo-notice gbo-undo-note", role: "status", children: item.text });
+      return /* @__PURE__ */ jsx33("div", { className: "system-event gbo-notice gbo-undo-note", role: "status", children: item.text });
     default:
       return null;
   }
@@ -65410,16 +66952,16 @@ function lookingAt(el) {
 }
 function useNewLine(key, items, ready, ref) {
   const line = useStore(roster2.newLine);
-  const latest = React27.useRef({ key, items, ready });
+  const latest = React31.useRef({ key, items, ready });
   latest.current = { key, items, ready };
-  const note = React27.useCallback(() => {
-    const { key: k, items: list, ready: ok } = latest.current;
-    noteTranscript(k, list, ok, lookingAt(ref.current));
+  const note = React31.useCallback(() => {
+    const { key: k, items: list2, ready: ok } = latest.current;
+    noteTranscript(k, list2, ok, lookingAt(ref.current));
   }, [ref]);
-  React27.useEffect(() => {
+  React31.useEffect(() => {
     note();
   }, [key, items, ready, note]);
-  React27.useEffect(() => {
+  React31.useEffect(() => {
     const win = globalThis.window;
     const doc = globalThis.document;
     win?.addEventListener?.("focus", note);
@@ -65431,21 +66973,26 @@ function useNewLine(key, items, ready, ref) {
   }, [note]);
   return { id: line.markers[key] ?? null, note };
 }
-function NewLine() {
-  return /* @__PURE__ */ jsx29("div", { className: "gbo-new-line", role: "separator", "aria-label": "New messages", children: /* @__PURE__ */ jsx29("span", { children: "NEW" }) });
+function UserText({ text: text3 }) {
+  const source = React31.useMemo(() => looksLikeMarkdown(text3) ? keepLineBreaks(text3) : null, [text3]);
+  if (source === null) return /* @__PURE__ */ jsx33("div", { className: "bubble__plain", children: text3 });
+  return /* @__PURE__ */ jsx33("div", { className: "md gbo-user-md", children: /* @__PURE__ */ jsx33(Markdown, { text: source }) });
 }
-var SlotContext = React27.createContext(mainSlot);
-var useController = () => React27.useContext(SlotContext).controller();
+function NewLine() {
+  return /* @__PURE__ */ jsx33("div", { className: "gbo-new-line", role: "separator", "aria-label": "New messages", children: /* @__PURE__ */ jsx33("span", { children: "NEW" }) });
+}
+var SlotContext = React31.createContext(mainSlot);
+var useController = () => React31.useContext(SlotContext).controller();
 function Transcript({ state, bot, meta, onPrefill }) {
   const items = state.chat.items;
   const showWork = useStore(app.showWork);
   const openFolds = useStore(app.openFolds);
   const foldPrefix = `${rowKey(bot)}|${String(state.storedId || "")}`;
-  const mine = React27.useMemo(() => {
+  const mine = React31.useMemo(() => {
     for (let i = items.length - 1; i >= 0; i -= 1) if (items[i]?.kind === "user") return String(items[i].renderKey ?? items[i].id);
     return "";
   }, [items]);
-  const latest = React27.useMemo(() => {
+  const latest = React31.useMemo(() => {
     for (let i = items.length - 1; i >= 0; i -= 1) {
       const kind = items[i]?.kind;
       if (kind === "user" || kind === "assistant") return String(items[i].renderKey ?? items[i].id);
@@ -65458,7 +67005,7 @@ function Transcript({ state, bot, meta, onPrefill }) {
     onStickScroll();
     newLine.note();
   };
-  const decorated = React27.useMemo(
+  const decorated = React31.useMemo(
     () => groupMessages(
       withNewMarker(
         withDividers(
@@ -65486,8 +67033,8 @@ function Transcript({ state, bot, meta, onPrefill }) {
   const openStock = () => void openInBotMode(bot, "Check whether your message arrived before sending anything again.");
   const activity2 = state.chat.busy ? activityLabel(state.chat, showWork) : "";
   const recentKey = items.slice(-8).map((item) => item.id).join("|");
-  const outer = React27.useContext(DirectiveContext);
-  const directives = React27.useMemo(
+  const outer = React31.useContext(DirectiveContext);
+  const directives = React31.useMemo(
     () => !controller2 ? outer : state.storedId ? {
       bot,
       sessionId: String(state.storedId),
@@ -65497,10 +67044,10 @@ function Transcript({ state, bot, meta, onPrefill }) {
     } : null,
     [bot, state.storedId, controller2, recentKey, outer]
   );
-  React27.useEffect(() => {
+  React31.useEffect(() => {
     pin();
   }, [state.storedId]);
-  return /* @__PURE__ */ jsx29(DirectiveContext.Provider, { value: directives, children: /* @__PURE__ */ jsx29(
+  return /* @__PURE__ */ jsx33(DirectiveContext.Provider, { value: directives, children: /* @__PURE__ */ jsx33(
     OverlayScroll,
     {
       wrapClassName: "transcript-wrap gbo-transcript-scroll",
@@ -65509,52 +67056,52 @@ function Transcript({ state, bot, meta, onPrefill }) {
       onScroll,
       onContentResize,
       onReaderInput,
-      overlay: unseen ? /* @__PURE__ */ jsx29("button", { type: "button", className: "jump-btn gbo-jump", "aria-label": "Jump to latest", title: "Jump to latest", onClick: jump, children: /* @__PURE__ */ jsx29(IconChevronDown, {}) }) : null,
-      children: /* @__PURE__ */ jsxs27("div", { className: "transcript__col gbo-column", children: [
-        state.hasMore ? /* @__PURE__ */ jsx29("button", { type: "button", className: "btn btn--sm btn--secondary gbo-more", disabled: state.loadingMore, onClick: () => void keepPlace(() => controller2?.loadEarlier()), children: state.loadingMore ? "Loading…" : "Show earlier messages" }) : null,
-        !items.length && state.phase === "ready" ? /* @__PURE__ */ jsxs27("div", { className: "empty-chat", children: [
-          /* @__PURE__ */ jsx29(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta, size: 80 }),
-          /* @__PURE__ */ jsx29("div", { className: "empty-chat__title", children: displayName(bot, meta) }),
-          /* @__PURE__ */ jsx29("div", { className: "empty-chat__sub", children: "Send a message to start the conversation" })
+      overlay: unseen ? /* @__PURE__ */ jsx33("button", { type: "button", className: "jump-btn gbo-jump", "aria-label": "Jump to latest", title: "Jump to latest", onClick: jump, children: /* @__PURE__ */ jsx33(IconChevronDown, {}) }) : null,
+      children: /* @__PURE__ */ jsxs31("div", { className: "transcript__col gbo-column", children: [
+        state.hasMore ? /* @__PURE__ */ jsx33("button", { type: "button", className: "btn btn--sm btn--secondary gbo-more", disabled: state.loadingMore, onClick: () => void keepPlace(() => controller2?.loadEarlier()), children: state.loadingMore ? "Loading…" : "Show earlier messages" }) : null,
+        !items.length && state.phase === "ready" ? /* @__PURE__ */ jsxs31("div", { className: "empty-chat", children: [
+          /* @__PURE__ */ jsx33(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta, size: 80 }),
+          /* @__PURE__ */ jsx33("div", { className: "empty-chat__title", children: displayName(bot, meta) }),
+          /* @__PURE__ */ jsx33("div", { className: "empty-chat__sub", children: "Send a message to start the conversation" })
         ] }) : null,
         decorated.map((entry) => {
           const props = { bot, controller: controller2, busy: Boolean(state.chat.busy), onPrefill, onAnswer: answer, onRetry: retry, onRecheck: recheck, onOpen: openStock };
-          if (entry.kind !== "group") return /* @__PURE__ */ jsx29(Item, { item: entry, ...props }, entry.renderKey ?? entry.id);
+          if (entry.kind !== "group") return /* @__PURE__ */ jsx33(Item, { item: entry, ...props }, entry.renderKey ?? entry.id);
           const bubbles = entry.items.filter((item) => item.text);
-          return /* @__PURE__ */ jsx29("div", { className: `group is-${entry.side}`, children: entry.items.map((item) => /* @__PURE__ */ jsx29(Item, { item, ...props, pos: item.text ? cornerClass(bubbles.indexOf(item), bubbles.length) : "" }, item.renderKey ?? item.id)) }, entry.id);
+          return /* @__PURE__ */ jsx33("div", { className: `group is-${entry.side}`, children: entry.items.map((item) => /* @__PURE__ */ jsx33(Item, { item, ...props, pos: item.text ? cornerClass(bubbles.indexOf(item), bubbles.length) : "" }, item.renderKey ?? item.id)) }, entry.id);
         }),
-        state.chat.waiting ? /* @__PURE__ */ jsx29(WaitingCard, { waiting: state.chat.waiting, bot, name: displayName(bot, meta), controller: controller2 }) : null,
-        activity2 ? /* @__PURE__ */ jsxs27("div", { className: "activity-line gbo-activity", role: "status", children: [
-          /* @__PURE__ */ jsx29("span", { className: "activity-line__mark", children: /* @__PURE__ */ jsx29(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta, size: 22 }) }),
-          /* @__PURE__ */ jsxs27("span", { className: "activity-line__text shimmer", children: [
+        state.chat.waiting ? /* @__PURE__ */ jsx33(WaitingCard, { waiting: state.chat.waiting, bot, name: displayName(bot, meta), controller: controller2 }) : null,
+        activity2 ? /* @__PURE__ */ jsxs31("div", { className: "activity-line gbo-activity", role: "status", children: [
+          /* @__PURE__ */ jsx33("span", { className: "activity-line__mark", children: /* @__PURE__ */ jsx33(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta, size: 22 }) }),
+          /* @__PURE__ */ jsxs31("span", { className: "activity-line__text shimmer", children: [
             activity2,
             "…"
           ] })
         ] }) : null,
-        state.reconnecting && !state.runtimeId && state.phase === "ready" ? /* @__PURE__ */ jsx29("div", { className: "notice gbo-notice gbo-reconnecting", role: "status", children: "Reconnecting…" }) : null
+        state.reconnecting && !state.runtimeId && state.phase === "ready" ? /* @__PURE__ */ jsx33("div", { className: "notice gbo-notice gbo-reconnecting", role: "status", children: "Reconnecting…" }) : null
       ] })
     }
   ) });
 }
 function Center({ state, bot }) {
   const controller2 = useController();
-  const slot = React27.useContext(SlotContext);
+  const slot = React31.useContext(SlotContext);
   const name = displayName(bot, metaFor(bot));
   if (state.phase === "no-chat") {
-    return /* @__PURE__ */ jsxs27("div", { className: "gbo-center", children: [
-      /* @__PURE__ */ jsx29(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta: metaFor(bot), size: 80 }),
-      /* @__PURE__ */ jsx29("h2", { children: "No Bot Chat yet" }),
-      /* @__PURE__ */ jsxs27("p", { children: [
+    return /* @__PURE__ */ jsxs31("div", { className: "gbo-center", children: [
+      /* @__PURE__ */ jsx33(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta: metaFor(bot), size: 80 }),
+      /* @__PURE__ */ jsx33("h2", { children: "No Bot Chat yet" }),
+      /* @__PURE__ */ jsxs31("p", { children: [
         name,
         " has no Bot Chat yet. Start it here; it is the same one forever-chat Hermes Bot Mode opens."
       ] }),
-      /* @__PURE__ */ jsx29("button", { type: "button", className: "btn btn--primary", onClick: () => void controller2?.create(), children: "Start Bot Chat" })
+      /* @__PURE__ */ jsx33("button", { type: "button", className: "btn btn--primary", onClick: () => void controller2?.create(), children: "Start Bot Chat" })
     ] });
   }
   if (state.phase === "creating") {
-    return /* @__PURE__ */ jsxs27("div", { className: "gbo-center", children: [
-      /* @__PURE__ */ jsx29(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta: metaFor(bot), size: 72, working: true }),
-      /* @__PURE__ */ jsxs27("p", { children: [
+    return /* @__PURE__ */ jsxs31("div", { className: "gbo-center", children: [
+      /* @__PURE__ */ jsx33(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta: metaFor(bot), size: 72, working: true }),
+      /* @__PURE__ */ jsxs31("p", { children: [
         "Starting ",
         name,
         "’s Bot Chat…"
@@ -65565,25 +67112,25 @@ function Center({ state, bot }) {
     const fresh = freshBot(bot);
     const retry = () => fresh && fresh !== bot && !slot.extra ? selectBot(fresh) : void controller2?.open();
     const stockProblem = stockHandoffProblem(fresh || bot);
-    return /* @__PURE__ */ jsxs27("div", { className: "gbo-center", children: [
-      /* @__PURE__ */ jsxs27("h2", { children: [
+    return /* @__PURE__ */ jsxs31("div", { className: "gbo-center", children: [
+      /* @__PURE__ */ jsxs31("h2", { children: [
         "Could not open ",
         name
       ] }),
-      /* @__PURE__ */ jsx29("p", { children: state.error }),
-      stockProblem ? /* @__PURE__ */ jsxs27("p", { children: [
+      /* @__PURE__ */ jsx33("p", { children: state.error }),
+      stockProblem ? /* @__PURE__ */ jsxs31("p", { children: [
         stockProblem,
         ". Hermes Bot Mode is not offered until it is."
       ] }) : null,
-      /* @__PURE__ */ jsxs27("div", { className: "gbo-card-actions", children: [
-        /* @__PURE__ */ jsx29("button", { type: "button", className: "btn btn--primary", onClick: retry, children: "Try again" }),
-        stockProblem ? null : /* @__PURE__ */ jsx29("button", { type: "button", className: "btn btn--secondary", onClick: () => void openInBotMode(fresh || bot), children: "Open in Hermes Bot Mode" })
+      /* @__PURE__ */ jsxs31("div", { className: "gbo-card-actions", children: [
+        /* @__PURE__ */ jsx33("button", { type: "button", className: "btn btn--primary", onClick: retry, children: "Try again" }),
+        stockProblem ? null : /* @__PURE__ */ jsx33("button", { type: "button", className: "btn btn--secondary", onClick: () => void openInBotMode(fresh || bot), children: "Open in Hermes Bot Mode" })
       ] })
     ] });
   }
-  return /* @__PURE__ */ jsxs27("div", { className: "gbo-center", children: [
-    /* @__PURE__ */ jsx29(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta: metaFor(bot), size: 72, working: true }),
-    /* @__PURE__ */ jsxs27("p", { children: [
+  return /* @__PURE__ */ jsxs31("div", { className: "gbo-center", children: [
+    /* @__PURE__ */ jsx33(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta: metaFor(bot), size: 72, working: true }),
+    /* @__PURE__ */ jsxs31("p", { children: [
       "Opening ",
       name,
       "’s chat…"
@@ -65592,7 +67139,7 @@ function Center({ state, bot }) {
 }
 var NARROW_PANE_PX = 900;
 function usePaneWidth(ref, enabled = true) {
-  React27.useLayoutEffect(() => {
+  React31.useLayoutEffect(() => {
     const el = ref.current;
     if (!enabled) return void 0;
     const RO = globalThis.ResizeObserver;
@@ -65631,7 +67178,7 @@ function PanelSash({ rootRef }) {
     target.addEventListener("pointerup", end);
     target.addEventListener("pointercancel", end);
   };
-  return /* @__PURE__ */ jsx29(
+  return /* @__PURE__ */ jsx33(
     "div",
     {
       className: "gbo-panel-sash",
@@ -65646,14 +67193,14 @@ function PanelSash({ rootRef }) {
   );
 }
 function ProfileDrawer({ bot, onClose, backgroundRef }) {
-  const ref = React27.useRef(null);
-  React27.useEffect(() => {
+  const ref = React31.useRef(null);
+  React31.useEffect(() => {
     if (!ref.current) return;
     return trapFocus(ref.current, { background: backgroundRef.current });
   }, [backgroundRef]);
-  return /* @__PURE__ */ jsxs27(Fragment15, { children: [
-    /* @__PURE__ */ jsx29("div", { className: "gbo-scrim", "aria-hidden": "true", onClick: onClose }),
-    /* @__PURE__ */ jsxs27(
+  return /* @__PURE__ */ jsxs31(Fragment17, { children: [
+    /* @__PURE__ */ jsx33("div", { className: "gbo-scrim", "aria-hidden": "true", onClick: onClose }),
+    /* @__PURE__ */ jsxs31(
       "div",
       {
         className: "gbo-drawer",
@@ -65664,8 +67211,8 @@ function ProfileDrawer({ bot, onClose, backgroundRef }) {
         ref,
         onKeyDown: (event) => drawerKeyDown(event, ref.current, onClose),
         children: [
-          /* @__PURE__ */ jsx29("button", { type: "button", className: "icon-btn icon-btn--bordered gbo-drawer-close", title: "Close profile", "aria-label": "Close profile", onClick: onClose, children: /* @__PURE__ */ jsx29(IconX, {}) }),
-          /* @__PURE__ */ jsx29(ProfilePanel, { bot })
+          /* @__PURE__ */ jsx33("button", { type: "button", className: "icon-btn icon-btn--bordered gbo-drawer-close", title: "Close profile", "aria-label": "Close profile", onClick: onClose, children: /* @__PURE__ */ jsx33(IconX, {}) }),
+          /* @__PURE__ */ jsx33(ProfilePanel, { bot })
         ]
       }
     )
@@ -65681,22 +67228,22 @@ function ChatWorkspace({ slot = mainSlot } = {}) {
   const roster = useStore(app.roster);
   const rosterShown = useStore(app.rosterShown);
   useStore(roster2.gatewayMeta);
-  const rootRef = React27.useRef(null);
-  const draftRef = React27.useRef(null);
-  const chatRef = React27.useRef(null);
+  const rootRef = React31.useRef(null);
+  const draftRef = React31.useRef(null);
+  const chatRef = React31.useRef(null);
   usePaneWidth(rootRef, !slot.extra);
-  const closeDrawer = React27.useCallback(() => app.drawerOpen.set(false), []);
+  const closeDrawer = React31.useCallback(() => app.drawerOpen.set(false), []);
   const bot = state?.bot ? findBot(rowKey(state.bot)) || state.bot : findBot(selectedKey);
   const pending = !state && bot && !slot.extra ? rowKey(bot) : "";
-  React27.useEffect(() => {
+  React31.useEffect(() => {
     if (!pending || app.chat.get()) return;
     const target = findBot(pending);
     if (target) selectBot(target, { openWorkspace: false });
   }, [pending]);
   if (!bot || !state) {
-    return /* @__PURE__ */ jsx29("div", { "data-gbo-root": "", className: "gbo-ws", ref: rootRef, children: /* @__PURE__ */ jsxs27("div", { className: "gbo-center", children: [
-      /* @__PURE__ */ jsx29("h2", { children: "Pick a bot" }),
-      /* @__PURE__ */ jsx29("p", { children: "Choose a bot in the Bots sidebar to open its Bot Chat." })
+    return /* @__PURE__ */ jsx33("div", { "data-gbo-root": "", className: "gbo-ws", ref: rootRef, children: /* @__PURE__ */ jsxs31("div", { className: "gbo-center", children: [
+      /* @__PURE__ */ jsx33("h2", { children: "Pick a bot" }),
+      /* @__PURE__ */ jsx33("p", { children: "Choose a bot in the Bots sidebar to open its Bot Chat." })
     ] }) });
   }
   const meta = metaFor(bot);
@@ -65708,29 +67255,29 @@ function ChatWorkspace({ slot = mainSlot } = {}) {
   const shown = extra ? false : narrow ? drawerOpen : panelOpen;
   const togglePanel = () => extra ? selectBot(bot) : narrow ? app.drawerOpen.set(!drawerOpen) : setPanelOpen(!panelOpen);
   const completeSlash = (text3) => controller2?.completeSlash(text3) ?? Promise.resolve({ items: [], replaceFrom: 0 });
-  const view = /* @__PURE__ */ jsxs27("div", { "data-gbo-root": "", className: `gbo-ws${narrow && !extra ? " is-narrow" : ""}`, style, ref: rootRef, children: [
-    /* @__PURE__ */ jsxs27("main", { className: "chat gbo-chat", ref: chatRef, children: [
-      /* @__PURE__ */ jsxs27("header", { className: "chat__header gbo-head", children: [
-        !extra && !rosterShown && canToggleSidebar() ? /* @__PURE__ */ jsx29("div", { className: "gbo-head-left", children: /* @__PURE__ */ jsx29("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Show sidebar (⌘B)", "aria-label": "Show sidebar", onClick: () => void toggleSidebar(), children: /* @__PURE__ */ jsx29(IconSidebar, {}) }) }) : null,
-        /* @__PURE__ */ jsx29("span", { className: "chat__pill-anchor", children: /* @__PURE__ */ jsxs27("button", { type: "button", className: "chat__pill gbo-head-pill", title: `${name}: profile`, "aria-expanded": shown, onClick: togglePanel, children: [
-          /* @__PURE__ */ jsx29(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta, size: 27, working: Boolean(state.chat.busy) }),
-          /* @__PURE__ */ jsx29("span", { className: "chat__pill-name", children: name })
+  const view = /* @__PURE__ */ jsxs31("div", { "data-gbo-root": "", className: `gbo-ws${narrow && !extra ? " is-narrow" : ""}`, style, ref: rootRef, children: [
+    /* @__PURE__ */ jsxs31("main", { className: "chat gbo-chat", ref: chatRef, children: [
+      /* @__PURE__ */ jsxs31("header", { className: "chat__header gbo-head", children: [
+        !extra && !rosterShown && canToggleSidebar() ? /* @__PURE__ */ jsx33("div", { className: "gbo-head-left", children: /* @__PURE__ */ jsx33("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Show sidebar (⌘B)", "aria-label": "Show sidebar", onClick: () => void toggleSidebar(), children: /* @__PURE__ */ jsx33(IconSidebar, {}) }) }) : null,
+        /* @__PURE__ */ jsx33("span", { className: "chat__pill-anchor", children: /* @__PURE__ */ jsxs31("button", { type: "button", className: "chat__pill gbo-head-pill", title: `${name}: profile`, "aria-expanded": shown, onClick: togglePanel, children: [
+          /* @__PURE__ */ jsx33(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta, size: 27, working: Boolean(state.chat.busy) }),
+          /* @__PURE__ */ jsx33("span", { className: "chat__pill-name", children: name })
         ] }) }),
-        /* @__PURE__ */ jsxs27("div", { className: "chat__header-right gbo-head-right", children: [
-          !extra && !shown ? /* @__PURE__ */ jsx29("button", { type: "button", className: "icon-btn icon-btn--bordered gbo-panel-toggle", title: "Show profile", "aria-label": "Show profile", "aria-expanded": false, onClick: togglePanel, children: /* @__PURE__ */ jsx29(IconPanel, {}) }) : null,
-          /* @__PURE__ */ jsx29(
+        /* @__PURE__ */ jsxs31("div", { className: "chat__header-right gbo-head-right", children: [
+          !extra && !shown ? /* @__PURE__ */ jsx33("button", { type: "button", className: "icon-btn icon-btn--bordered gbo-panel-toggle", title: "Show profile", "aria-label": "Show profile", "aria-expanded": false, onClick: togglePanel, children: /* @__PURE__ */ jsx33(IconPanel, {}) }) : null,
+          /* @__PURE__ */ jsx33(
             MenuButton,
             {
               label: "Share",
               className: "share-btn",
-              entries: [{ label: "Open another chat beside this one", icon: /* @__PURE__ */ jsx29(IconOpen, {}), onSelect: () => openBotInNewTab(bot) }],
+              entries: [{ label: "Open another chat beside this one", icon: /* @__PURE__ */ jsx33(IconOpen, {}), onSelect: () => openBotInNewTab(bot) }],
               children: "Share"
             }
           )
         ] })
       ] }),
-      ready ? /* @__PURE__ */ jsx29(Transcript, { state, bot, meta, onPrefill: (text3) => draftRef.current?.(text3, draftOwnerKey(bot)) }) : /* @__PURE__ */ jsx29(Center, { state, bot }),
-      /* @__PURE__ */ jsx29(
+      ready ? /* @__PURE__ */ jsx33(Transcript, { state, bot, meta, onPrefill: (text3) => draftRef.current?.(text3, draftOwnerKey(bot)) }) : /* @__PURE__ */ jsx33(Center, { state, bot }),
+      /* @__PURE__ */ jsx33(
         Composer,
         {
           bot,
@@ -65754,17 +67301,17 @@ function ChatWorkspace({ slot = mainSlot } = {}) {
         rowKey(bot)
       )
     ] }),
-    extra ? null : narrow ? drawerOpen ? /* @__PURE__ */ jsx29(ProfileDrawer, { bot, onClose: closeDrawer, backgroundRef: chatRef }) : null : panelOpen ? /* @__PURE__ */ jsxs27("div", { className: "details gbo-panel-dock", style: { width: panelWidth }, children: [
-      /* @__PURE__ */ jsx29(PanelSash, { rootRef }),
-      /* @__PURE__ */ jsx29("div", { className: "gbo-drag-band", "aria-hidden": "true" }),
-      /* @__PURE__ */ jsx29(ProfilePanel, { bot, onClose: () => setPanelOpen(false) })
+    extra ? null : narrow ? drawerOpen ? /* @__PURE__ */ jsx33(ProfileDrawer, { bot, onClose: closeDrawer, backgroundRef: chatRef }) : null : panelOpen ? /* @__PURE__ */ jsxs31("div", { className: "details gbo-panel-dock", style: { width: panelWidth }, children: [
+      /* @__PURE__ */ jsx33(PanelSash, { rootRef }),
+      /* @__PURE__ */ jsx33("div", { className: "gbo-drag-band", "aria-hidden": "true" }),
+      /* @__PURE__ */ jsx33(ProfilePanel, { bot, onClose: () => setPanelOpen(false) })
     ] }) : null
   ] });
-  return /* @__PURE__ */ jsx29(SlotContext.Provider, { value: slot, children: view });
+  return /* @__PURE__ */ jsx33(SlotContext.Provider, { value: slot, children: view });
 }
 
 // src/ui/Roster.tsx
-import * as React30 from "react";
+import * as React34 from "react";
 
 // src/core/person.js
 function initialsOf(name) {
@@ -65781,28 +67328,28 @@ function footerPerson(name) {
 }
 
 // src/ui/Unread.tsx
-import * as React28 from "react";
-import { jsx as jsx30 } from "react/jsx-runtime";
+import * as React32 from "react";
+import { jsx as jsx34 } from "react/jsx-runtime";
 var UNREAD_STATE_SELECTOR = '[role="status"][data-gbo-unread="true"]';
 var UNREAD_DOT_SELECTOR = `.gbo-unread-dot ${UNREAD_STATE_SELECTOR}`;
 function StatusDot({ bot, className }) {
   const Dot = sdk.SessionStatusDot;
   const id = botCanonicalSessionId(bot);
   if (!id || !(typeof Dot === "function" || Dot && typeof Dot === "object")) return null;
-  return /* @__PURE__ */ jsx30("span", { className, children: React28.createElement(Dot, { storedSessionId: id }) });
+  return /* @__PURE__ */ jsx34("span", { className, children: React32.createElement(Dot, { storedSessionId: id }) });
 }
 function UnreadDot({ bot }) {
   const unread = useStore(roster2.unread);
   const roster = useStore(app.roster);
   if (!botIsUnread(bot, unread, roster.sources)) return null;
-  return /* @__PURE__ */ jsx30("span", { className: "gbo-unread-dot", children: /* @__PURE__ */ jsx30("span", { role: "status", "data-gbo-unread": "true", className: "gbo-unread-dot-inner", "aria-label": "Unread" }) });
+  return /* @__PURE__ */ jsx34("span", { className: "gbo-unread-dot", children: /* @__PURE__ */ jsx34("span", { role: "status", "data-gbo-unread": "true", className: "gbo-unread-dot-inner", "aria-label": "Unread" }) });
 }
 function RunningDot({ bot }) {
-  return /* @__PURE__ */ jsx30(StatusDot, { bot, className: "gbo-run-dot" });
+  return /* @__PURE__ */ jsx34(StatusDot, { bot, className: "gbo-run-dot" });
 }
 
 // src/ui/UnreadPill.tsx
-import * as React29 from "react";
+import * as React33 from "react";
 
 // src/core/unreadPill.js
 var IN_VIEW_RATIO = 0.5;
@@ -65830,7 +67377,7 @@ function scrollTopFor2(rect, view, scrollTop) {
 }
 
 // src/ui/UnreadPill.tsx
-import { Fragment as Fragment16, jsx as jsx31, jsxs as jsxs28 } from "react/jsx-runtime";
+import { Fragment as Fragment18, jsx as jsx35, jsxs as jsxs32 } from "react/jsx-runtime";
 var ITEM_SELECTOR = ".gbo-row-wrap, .gbo-pin-wrap";
 var ITEM_BUTTON = "button.gbo-row, button.gbo-pin";
 function touchesMembership(record) {
@@ -65853,9 +67400,9 @@ function movesRows(record) {
   return false;
 }
 function useUnreadPill(scrollerRef) {
-  const [sides, setSides] = React29.useState({ up: false, down: false });
-  const jumpRef = React29.useRef(null);
-  React29.useEffect(() => {
+  const [sides, setSides] = React33.useState({ up: false, down: false });
+  const jumpRef = React33.useRef(null);
+  React33.useEffect(() => {
     const scroller = scrollerRef.current;
     const IO = globalThis.IntersectionObserver;
     const MO = globalThis.MutationObserver;
@@ -65884,13 +67431,13 @@ function useUnreadPill(scrollerRef) {
       return css > 0 && drawn > 0 ? drawn / css : 1;
     }
     function measure(rows) {
-      const list = [...rows].filter((el) => watched.has(el));
-      if (!list.length && viewHeight > 0) return;
+      const list2 = [...rows].filter((el) => watched.has(el));
+      if (!list2.length && viewHeight > 0) return;
       const box = scroller.getBoundingClientRect();
       const scale = scaleOf(box);
       const top = scroller.scrollTop;
       viewHeight = Math.max(0, (box.bottom - box.top) / scale);
-      for (const el of list) {
+      for (const el of list2) {
         const watch = watched.get(el);
         const rect = el.getBoundingClientRect();
         watch.offset = (rect.top - box.top) / scale + top;
@@ -65990,27 +67537,27 @@ function useUnreadPill(scrollerRef) {
       scroller.removeEventListener("scroll", onScroll);
     };
   }, [scrollerRef]);
-  const jump = React29.useCallback((direction) => jumpRef.current?.(direction), []);
+  const jump = React33.useCallback((direction) => jumpRef.current?.(direction), []);
   return { sides, jump };
 }
 function UnreadPills({ sides, jump }) {
-  return /* @__PURE__ */ jsxs28(Fragment16, { children: [
-    sides.up ? /* @__PURE__ */ jsxs28("button", { type: "button", className: "gbo-unread-pill is-up", "aria-label": "More unreads above", onClick: () => jump("up"), children: [
-      /* @__PURE__ */ jsx31(IconArrowUp, {}),
+  return /* @__PURE__ */ jsxs32(Fragment18, { children: [
+    sides.up ? /* @__PURE__ */ jsxs32("button", { type: "button", className: "gbo-unread-pill is-up", "aria-label": "More unreads above", onClick: () => jump("up"), children: [
+      /* @__PURE__ */ jsx35(IconArrowUp, {}),
       "More unreads"
     ] }) : null,
-    sides.down ? /* @__PURE__ */ jsxs28("button", { type: "button", className: "gbo-unread-pill is-down", "aria-label": "More unreads below", onClick: () => jump("down"), children: [
-      /* @__PURE__ */ jsx31("span", { className: "gbo-unread-pill-down", "aria-hidden": "true", children: /* @__PURE__ */ jsx31(IconArrowUp, {}) }),
+    sides.down ? /* @__PURE__ */ jsxs32("button", { type: "button", className: "gbo-unread-pill is-down", "aria-label": "More unreads below", onClick: () => jump("down"), children: [
+      /* @__PURE__ */ jsx35("span", { className: "gbo-unread-pill-down", "aria-hidden": "true", children: /* @__PURE__ */ jsx35(IconArrowUp, {}) }),
       "More unreads"
     ] }) : null
   ] });
 }
 
 // src/ui/Roster.tsx
-import { Fragment as Fragment18, jsx as jsx32, jsxs as jsxs29 } from "react/jsx-runtime";
+import { Fragment as Fragment20, jsx as jsx36, jsxs as jsxs33 } from "react/jsx-runtime";
 function useNow2(ms = 3e4) {
-  const [now, setNow] = React30.useState(() => Date.now());
-  React30.useEffect(() => {
+  const [now, setNow] = React34.useState(() => Date.now());
+  React34.useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), ms);
     return () => clearInterval(id);
   }, [ms]);
@@ -66033,8 +67580,8 @@ function BotRow({
   const age = at ? shortAge(at, now) : "";
   const attention = attentionFor(bot);
   const entries = botMenuEntries(bot);
-  return /* @__PURE__ */ jsxs29("div", { className: "gbo-row-wrap", children: [
-    /* @__PURE__ */ jsx32(ContextMenuFor, { entries, children: /* @__PURE__ */ jsxs29(
+  return /* @__PURE__ */ jsxs33("div", { className: "gbo-row-wrap", children: [
+    /* @__PURE__ */ jsx36(ContextMenuFor, { entries, children: /* @__PURE__ */ jsxs33(
       "button",
       {
         type: "button",
@@ -66044,32 +67591,32 @@ function BotRow({
         onClick: () => selectBot(bot),
         onPointerEnter: () => warmBot(bot),
         children: [
-          /* @__PURE__ */ jsxs29("span", { className: "bot-row__avatar gbo-row-face", children: [
-            /* @__PURE__ */ jsx32(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta, size: 40, working }),
-            /* @__PURE__ */ jsx32(RunningDot, { bot })
+          /* @__PURE__ */ jsxs33("span", { className: "bot-row__avatar gbo-row-face", children: [
+            /* @__PURE__ */ jsx36(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta, size: 40, working }),
+            /* @__PURE__ */ jsx36(RunningDot, { bot })
           ] }),
-          /* @__PURE__ */ jsxs29("span", { className: "bot-row__text gbo-row-main", children: [
-            /* @__PURE__ */ jsxs29("span", { className: "gbo-row-line", children: [
-              /* @__PURE__ */ jsx32("span", { className: "bot-row__name gbo-row-name", children: name }),
-              meta?.pinned ? /* @__PURE__ */ jsx32(IconPin, {}) : null,
-              hidden ? /* @__PURE__ */ jsx32("span", { className: "gbo-row-flag", title: "Hidden from the roster", children: /* @__PURE__ */ jsx32(IconEyeOff, {}) }) : null,
-              attention ? /* @__PURE__ */ jsx32("span", { className: "gbo-attn", role: "img", "aria-label": "needs attention", title: botAttentionHint(attention.reason), children: /* @__PURE__ */ jsx32(IconWarn, {}) }) : null
+          /* @__PURE__ */ jsxs33("span", { className: "bot-row__text gbo-row-main", children: [
+            /* @__PURE__ */ jsxs33("span", { className: "gbo-row-line", children: [
+              /* @__PURE__ */ jsx36("span", { className: "bot-row__name gbo-row-name", children: name }),
+              meta?.pinned ? /* @__PURE__ */ jsx36(IconPin, {}) : null,
+              hidden ? /* @__PURE__ */ jsx36("span", { className: "gbo-row-flag", title: "Hidden from the roster", children: /* @__PURE__ */ jsx36(IconEyeOff, {}) }) : null,
+              attention ? /* @__PURE__ */ jsx36("span", { className: "gbo-attn", role: "img", "aria-label": "needs attention", title: botAttentionHint(attention.reason), children: /* @__PURE__ */ jsx36(IconWarn, {}) }) : null
             ] }),
-            /* @__PURE__ */ jsx32("span", { className: `bot-row__preview gbo-row-preview${waiting ? " is-waiting" : working ? " is-working" : ""}`, children: line })
+            /* @__PURE__ */ jsx36("span", { className: `bot-row__preview gbo-row-preview${waiting ? " is-waiting" : working ? " is-working" : ""}`, children: line })
           ] }),
-          /* @__PURE__ */ jsx32(UnreadDot, { bot })
+          /* @__PURE__ */ jsx36(UnreadDot, { bot })
         ]
       }
     ) }),
-    /* @__PURE__ */ jsx32(MenuButton, { entries, label: `Actions for ${name}`, className: "icon-btn gbo-row-more" })
+    /* @__PURE__ */ jsx36(MenuButton, { entries, label: `Actions for ${name}`, className: "icon-btn gbo-row-more" })
   ] });
 }
 function SectionNameField({ initial = "", label, onCommit, onCancel }) {
-  const [value, setValue] = React30.useState(initial);
-  const ref = React30.useRef(null);
-  const done = React30.useRef(false);
-  const mountedAt = React30.useRef(Date.now());
-  React30.useEffect(() => {
+  const [value, setValue] = React34.useState(initial);
+  const ref = React34.useRef(null);
+  const done = React34.useRef(false);
+  const mountedAt = React34.useRef(Date.now());
+  React34.useEffect(() => {
     const focus = () => {
       if (done.current) return;
       ref.current?.focus();
@@ -66086,7 +67633,7 @@ function SectionNameField({ initial = "", label, onCommit, onCancel }) {
     if (save && name) onCommit(name);
     else onCancel();
   };
-  return /* @__PURE__ */ jsx32("div", { className: "gbo-section-edit", children: /* @__PURE__ */ jsx32(
+  return /* @__PURE__ */ jsx36("div", { className: "gbo-section-edit", children: /* @__PURE__ */ jsx36(
     "input",
     {
       ref,
@@ -66120,7 +67667,7 @@ function PinnedBot({ bot, size, selected, working }) {
   const meta = metaFor(bot);
   const name = displayName(bot, meta);
   const dim = sourceUnreachable(bot);
-  return /* @__PURE__ */ jsx32("div", { className: "gbo-pin-wrap", children: /* @__PURE__ */ jsx32(ContextMenuFor, { entries: botMenuEntries(bot), children: /* @__PURE__ */ jsxs29(
+  return /* @__PURE__ */ jsx36("div", { className: "gbo-pin-wrap", children: /* @__PURE__ */ jsx36(ContextMenuFor, { entries: botMenuEntries(bot), children: /* @__PURE__ */ jsxs33(
     "button",
     {
       type: "button",
@@ -66130,18 +67677,18 @@ function PinnedBot({ bot, size, selected, working }) {
       onClick: () => selectBot(bot),
       onPointerEnter: () => warmBot(bot),
       children: [
-        /* @__PURE__ */ jsxs29("span", { className: "pinned__avatar gbo-row-face gbo-pin-face", children: [
-          /* @__PURE__ */ jsx32(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta, size, working }),
-          /* @__PURE__ */ jsx32(RunningDot, { bot }),
-          /* @__PURE__ */ jsx32(UnreadDot, { bot })
+        /* @__PURE__ */ jsxs33("span", { className: "pinned__avatar gbo-row-face gbo-pin-face", children: [
+          /* @__PURE__ */ jsx36(BotAvatar, { shapeKey: rowKey(bot), name: bot.name, meta, size, working }),
+          /* @__PURE__ */ jsx36(RunningDot, { bot }),
+          /* @__PURE__ */ jsx36(UnreadDot, { bot })
         ] }),
-        /* @__PURE__ */ jsx32("span", { className: "pinned__label gbo-pin-name", children: name })
+        /* @__PURE__ */ jsx36("span", { className: "pinned__label gbo-pin-name", children: name })
       ]
     }
   ) }) });
 }
 function useRosterShown(ref) {
-  React30.useEffect(() => {
+  React34.useEffect(() => {
     app.rosterShown.set(true);
     const el = ref.current;
     const RO = globalThis.ResizeObserver;
@@ -66158,7 +67705,7 @@ function useRosterShown(ref) {
 }
 var NAV_KEYS = /* @__PURE__ */ new Set(["Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"]);
 function usePointerMode(ref) {
-  React30.useEffect(() => {
+  React34.useEffect(() => {
     const el = ref.current;
     const doc = el?.ownerDocument;
     if (!el || !doc) return;
@@ -66173,6 +67720,16 @@ function usePointerMode(ref) {
       doc.removeEventListener("keydown", onKey, true);
     };
   }, [ref]);
+}
+function HostSettingsBanner() {
+  const show = useStore(app.hostBanner);
+  if (!show) return null;
+  return /* @__PURE__ */ jsxs33("div", { className: "gbo-source-retry gbo-host-banner", role: "status", children: [
+    /* @__PURE__ */ jsx36(IconWarn, {}),
+    /* @__PURE__ */ jsx36("span", { children: "Grokbot looks right with Hermes’s classic interface: turn “Redesigned interface” off in Appearance." }),
+    /* @__PURE__ */ jsx36("button", { type: "button", className: "gbo-link-btn", onClick: openAppearanceSettings, children: "Open Appearance" }),
+    /* @__PURE__ */ jsx36("button", { type: "button", className: "gbo-link-btn", onClick: dismissHostBanner, children: "Dismiss" })
+  ] });
 }
 function RosterPane() {
   useStore(app.roster);
@@ -66193,11 +67750,11 @@ function RosterPane() {
   const sectionEdit = useStore(roster2.sectionEdit);
   const sectionDelete = useStore(roster2.sectionDelete);
   const person = footerPerson(useStore(app.userName));
-  React30.useEffect(() => loadUserName(), []);
-  const [searching, setSearching] = React30.useState(false);
+  React34.useEffect(() => loadUserName(), []);
+  const [searching, setSearching] = React34.useState(false);
   const now = useNow2();
-  const rootRef = React30.useRef(null);
-  const scrollRef = React30.useRef(null);
+  const rootRef = React34.useRef(null);
+  const scrollRef = React34.useRef(null);
   const unreadPill = useUnreadPill(scrollRef);
   useRosterShown(rootRef);
   usePointerMode(rootRef);
@@ -66210,9 +67767,9 @@ function RosterPane() {
   const pinned = view.hasConstraint ? null : pinState(pins, (roster.rows || []).filter((bot) => !bot?.ghost), rowKey);
   const listed = pinned ? withoutPinned(view.rows, pinned, rowKey) : view.rows;
   const hiddenListed = pinned ? withoutPinned(view.hidden, pinned, rowKey) : view.hidden;
-  const list = buildSections(listed, { metaFor, sections: ownSections, query: "", keepEmpty: !view.hasConstraint });
-  const ownCount = list.filter((section) => section.own).length;
-  const newSectionField = sectionEdit?.kind === "new" ? /* @__PURE__ */ jsx32(
+  const list2 = buildSections(listed, { metaFor, sections: ownSections, query: "", keepEmpty: !view.hasConstraint });
+  const ownCount = list2.filter((section) => section.own).length;
+  const newSectionField = sectionEdit?.kind === "new" ? /* @__PURE__ */ jsx36(
     SectionNameField,
     {
       label: "New section name",
@@ -66239,7 +67796,7 @@ function RosterPane() {
   const rowWaiting = (key) => key === chatKey ? openWaiting : waitingRows[key] ? WAITING_UNKNOWN_TEXT : "";
   const row = (bot, hidden = false) => {
     const key = rowKey(bot);
-    return /* @__PURE__ */ jsx32(
+    return /* @__PURE__ */ jsx36(
       BotRow,
       {
         bot,
@@ -66254,12 +67811,12 @@ function RosterPane() {
     );
   };
   const showSearchBox = searching || Boolean(query) || Boolean(view.showFilters && view.activeFilterCount);
-  return /* @__PURE__ */ jsxs29("div", { "data-gbo-root": "", className: "sidebar gbo-roster", ref: rootRef, children: [
-    /* @__PURE__ */ jsxs29("div", { className: "sidebar__titlebar gbo-roster-top", children: [
-      /* @__PURE__ */ jsx32("h2", { className: "gbo-roster-title", children: "Bots" }),
-      /* @__PURE__ */ jsxs29("div", { className: "sidebar__controls", children: [
-        canToggleSidebar() ? /* @__PURE__ */ jsx32("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Hide sidebar (⌘B)", "aria-label": "Hide sidebar", onClick: () => void toggleSidebar(), children: /* @__PURE__ */ jsx32(IconSidebar, {}) }) : null,
-        /* @__PURE__ */ jsx32(
+  return /* @__PURE__ */ jsxs33("div", { "data-gbo-root": "", className: "sidebar gbo-roster", ref: rootRef, children: [
+    /* @__PURE__ */ jsxs33("div", { className: "sidebar__titlebar gbo-roster-top", children: [
+      /* @__PURE__ */ jsx36("h2", { className: "gbo-roster-title", children: "Bots" }),
+      /* @__PURE__ */ jsxs33("div", { className: "sidebar__controls", children: [
+        canToggleSidebar() ? /* @__PURE__ */ jsx36("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Hide sidebar (⌘B)", "aria-label": "Hide sidebar", onClick: () => void toggleSidebar(), children: /* @__PURE__ */ jsx36(IconSidebar, {}) }) : null,
+        /* @__PURE__ */ jsx36(
           "button",
           {
             type: "button",
@@ -66271,15 +67828,15 @@ function RosterPane() {
               setSearching((v) => !v);
               if (showSearchBox) app.query.set("");
             },
-            children: /* @__PURE__ */ jsx32(IconSearch, {})
+            children: /* @__PURE__ */ jsx36(IconSearch, {})
           }
         ),
-        /* @__PURE__ */ jsx32(MenuButton, { entries: newMenuEntries(), label: "New bot or group", className: "icon-btn", children: /* @__PURE__ */ jsx32(IconPlus, {}) })
+        /* @__PURE__ */ jsx36(MenuButton, { entries: newMenuEntries(), label: "New bot or group", className: "icon-btn", children: /* @__PURE__ */ jsx36(IconPlus, {}) })
       ] })
     ] }),
-    showSearchBox ? /* @__PURE__ */ jsx32("div", { className: "gbo-search-row", children: /* @__PURE__ */ jsxs29("label", { className: "text-input gbo-search", children: [
-      /* @__PURE__ */ jsx32(IconSearch, {}),
-      /* @__PURE__ */ jsx32(
+    showSearchBox ? /* @__PURE__ */ jsx36("div", { className: "gbo-search-row", children: /* @__PURE__ */ jsxs33("label", { className: "text-input gbo-search", children: [
+      /* @__PURE__ */ jsx36(IconSearch, {}),
+      /* @__PURE__ */ jsx36(
         "input",
         {
           autoFocus: searching,
@@ -66294,56 +67851,57 @@ function RosterPane() {
           }
         }
       ),
-      view.showFilters ? /* @__PURE__ */ jsxs29("span", { className: "gbo-search-filter", children: [
-        /* @__PURE__ */ jsx32(
+      view.showFilters ? /* @__PURE__ */ jsxs33("span", { className: "gbo-search-filter", children: [
+        /* @__PURE__ */ jsx36(
           MenuButton,
           {
             entries: filterMenuEntries(view, groupCount),
             label: view.activeFilterCount ? `Filter roster, ${view.activeFilterCount} active` : "Filter roster",
             className: `icon-btn icon-btn--plain${view.activeFilterCount ? " has-filters" : ""}`,
-            children: /* @__PURE__ */ jsx32(IconFilter, {})
+            children: /* @__PURE__ */ jsx36(IconFilter, {})
           }
         ),
-        view.activeFilterCount ? /* @__PURE__ */ jsx32("span", { className: "gbo-filter-count", children: view.activeFilterCount }) : null
+        view.activeFilterCount ? /* @__PURE__ */ jsx36("span", { className: "gbo-filter-count", children: view.activeFilterCount }) : null
       ] }) : null
     ] }) }) : null,
-    unreachable2.length ? /* @__PURE__ */ jsxs29("div", { className: "gbo-source-retry", role: "status", children: [
-      /* @__PURE__ */ jsx32(IconWarn, {}),
-      /* @__PURE__ */ jsx32("span", { children: unreachable2.length === 1 ? `${unreachable2[0].label || unreachable2[0].connectionId} is not reachable` : `${unreachable2.length} connections are not reachable` }),
-      /* @__PURE__ */ jsx32("button", { type: "button", className: "gbo-link-btn", disabled: retrying, onClick: () => void retrySources(), children: retrying ? "Retrying…" : "Retry" })
+    unreachable2.length ? /* @__PURE__ */ jsxs33("div", { className: "gbo-source-retry", role: "status", children: [
+      /* @__PURE__ */ jsx36(IconWarn, {}),
+      /* @__PURE__ */ jsx36("span", { children: unreachable2.length === 1 ? `${unreachable2[0].label || unreachable2[0].connectionId} is not reachable` : `${unreachable2.length} connections are not reachable` }),
+      /* @__PURE__ */ jsx36("button", { type: "button", className: "gbo-link-btn", disabled: retrying, onClick: () => void retrySources(), children: retrying ? "Retrying…" : "Retry" })
     ] }) : null,
-    /* @__PURE__ */ jsxs29(
+    /* @__PURE__ */ jsx36(HostSettingsBanner, {}),
+    /* @__PURE__ */ jsxs33(
       OverlayScroll,
       {
         wrapClassName: "gbo-roster-scroll",
         className: "sidebar__scroll gbo-roster-list",
         role: "list",
         scrollRef,
-        before: /* @__PURE__ */ jsx32(UnreadPills, { sides: unreadPill.sides, jump: unreadPill.jump }),
+        before: /* @__PURE__ */ jsx36(UnreadPills, { sides: unreadPill.sides, jump: unreadPill.jump }),
         children: [
-          pinned?.shown.length ? /* @__PURE__ */ jsx32("div", { className: `pinned gbo-pins is-${pinned.shown.length}`, role: "group", "aria-label": "Pinned bots", children: pinned.shown.map((bot) => {
+          pinned?.shown.length ? /* @__PURE__ */ jsx36("div", { className: `pinned gbo-pins is-${pinned.shown.length}`, role: "group", "aria-label": "Pinned bots", children: pinned.shown.map((bot) => {
             const key = rowKey(bot);
-            return /* @__PURE__ */ jsx32(PinnedBot, { bot, size: PIN_AVATAR[pinned.shown.length - 1], selected: key === selectedKey, working: key === workingKey }, key);
+            return /* @__PURE__ */ jsx36(PinnedBot, { bot, size: PIN_AVATAR[pinned.shown.length - 1], selected: key === selectedKey, working: key === workingKey }, key);
           }) }) : null,
-          roster.rows.length === 0 ? /* @__PURE__ */ jsx32("div", { className: "gbo-roster-empty", children: roster.origin === "none" && !roster.error ? "Loading bots…" : roster.error ? /* @__PURE__ */ jsxs29("div", { className: "gbo-empty-card", children: [
-            /* @__PURE__ */ jsxs29("span", { children: [
+          roster.rows.length === 0 ? /* @__PURE__ */ jsx36("div", { className: "gbo-roster-empty", children: roster.origin === "none" && !roster.error ? "Loading bots…" : roster.error ? /* @__PURE__ */ jsxs33("div", { className: "gbo-empty-card", children: [
+            /* @__PURE__ */ jsxs33("span", { children: [
               "Could not load bots: ",
               roster.error
             ] }),
-            /* @__PURE__ */ jsxs29("button", { type: "button", className: "gbo-btn is-small", disabled: retrying, onClick: () => void retrySources(), children: [
-              /* @__PURE__ */ jsx32(IconRefresh, {}),
+            /* @__PURE__ */ jsxs33("button", { type: "button", className: "gbo-btn is-small", disabled: retrying, onClick: () => void retrySources(), children: [
+              /* @__PURE__ */ jsx36(IconRefresh, {}),
               retrying ? "Retrying…" : "Retry now"
             ] })
-          ] }) : "No bots yet." }) : view.allHidden && !hiddenExpanded ? /* @__PURE__ */ jsxs29("div", { className: "gbo-empty-card", children: [
-            /* @__PURE__ */ jsx32("strong", { children: "All bots are hidden" }),
-            /* @__PURE__ */ jsx32("span", { children: "Hidden bots keep working; they are just not listed." }),
-            /* @__PURE__ */ jsx32("button", { type: "button", className: "gbo-btn is-small", onClick: () => roster2.hiddenExpanded.set(true), children: "Show hidden" })
-          ] }) : list.length === 0 && hiddenListed.length === 0 && !pinned?.shown.length ? filters.kind === "groups" ? null : /* @__PURE__ */ jsx32("div", { className: "gbo-roster-empty", role: "status", children: query ? `No bot matches “${query}”.` : "No bot matches these filters." }) : /* @__PURE__ */ jsxs29(Fragment18, { children: [
+          ] }) : "No bots yet." }) : view.allHidden && !hiddenExpanded ? /* @__PURE__ */ jsxs33("div", { className: "gbo-empty-card", children: [
+            /* @__PURE__ */ jsx36("strong", { children: "All bots are hidden" }),
+            /* @__PURE__ */ jsx36("span", { children: "Hidden bots keep working; they are just not listed." }),
+            /* @__PURE__ */ jsx36("button", { type: "button", className: "gbo-btn is-small", onClick: () => roster2.hiddenExpanded.set(true), children: "Show hidden" })
+          ] }) : list2.length === 0 && hiddenListed.length === 0 && !pinned?.shown.length ? filters.kind === "groups" ? null : /* @__PURE__ */ jsx36("div", { className: "gbo-roster-empty", role: "status", children: query ? `No bot matches “${query}”.` : "No bot matches these filters." }) : /* @__PURE__ */ jsxs33(Fragment20, { children: [
             ownCount === 0 ? newSectionField : null,
-            list.map((section, index) => {
+            list2.map((section, index) => {
               const isCollapsed = section.own ? section.collapsed : collapsed.includes(section.name);
               const renaming = section.own && sectionEdit?.kind === "rename" && sectionEdit.id === section.id;
-              const head = renaming ? /* @__PURE__ */ jsx32(
+              const head = renaming ? /* @__PURE__ */ jsx36(
                 SectionNameField,
                 {
                   initial: section.name,
@@ -66354,7 +67912,7 @@ function RosterPane() {
                   },
                   onCancel: () => roster2.sectionEdit.set(null)
                 }
-              ) : section.own || list.length > 1 || section.name !== "Unassigned" ? /* @__PURE__ */ jsx32(ContextMenuFor, { entries: sectionMenuEntries(section), children: /* @__PURE__ */ jsxs29(
+              ) : section.own || list2.length > 1 || section.name !== "Unassigned" ? /* @__PURE__ */ jsx36(ContextMenuFor, { entries: sectionMenuEntries(section), children: /* @__PURE__ */ jsxs33(
                 "button",
                 {
                   type: "button",
@@ -66362,22 +67920,22 @@ function RosterPane() {
                   "aria-expanded": !isCollapsed,
                   onClick: () => section.own ? toggleOwnSection(section.id) : toggleSection(section.name),
                   children: [
-                    /* @__PURE__ */ jsx32(IconChevronDown, {}),
+                    /* @__PURE__ */ jsx36(IconChevronDown, {}),
                     section.name,
-                    /* @__PURE__ */ jsx32("span", { className: "gbo-count", children: section.bots.length })
+                    /* @__PURE__ */ jsx36("span", { className: "gbo-count", children: section.bots.length })
                   ]
                 }
               ) }) : null;
-              return /* @__PURE__ */ jsxs29(React30.Fragment, { children: [
-                /* @__PURE__ */ jsxs29("div", { role: "group", "aria-label": section.name, className: "bot-list", children: [
+              return /* @__PURE__ */ jsxs33(React34.Fragment, { children: [
+                /* @__PURE__ */ jsxs33("div", { role: "group", "aria-label": section.name, className: "bot-list", children: [
                   head,
                   isCollapsed ? null : section.bots.map((bot) => row(bot))
                 ] }),
                 section.own && index === ownCount - 1 ? newSectionField : null
               ] }, section.own ? `own:${section.id}` : `default:${section.name}`);
             }),
-            view.showHiddenSection ? /* @__PURE__ */ jsxs29("div", { role: "group", "aria-label": "Hidden", className: "bot-list gbo-hidden-head", children: [
-              /* @__PURE__ */ jsxs29(
+            view.showHiddenSection ? /* @__PURE__ */ jsxs33("div", { role: "group", "aria-label": "Hidden", className: "bot-list gbo-hidden-head", children: [
+              /* @__PURE__ */ jsxs33(
                 "button",
                 {
                   type: "button",
@@ -66386,29 +67944,29 @@ function RosterPane() {
                   disabled: view.hasConstraint,
                   onClick: () => roster2.hiddenExpanded.set(!hiddenExpanded),
                   children: [
-                    /* @__PURE__ */ jsx32(IconChevronDown, {}),
+                    /* @__PURE__ */ jsx36(IconChevronDown, {}),
                     "Hidden",
-                    /* @__PURE__ */ jsx32("span", { className: "gbo-count", children: view.hasConstraint ? view.hidden.length : view.hiddenCount })
+                    /* @__PURE__ */ jsx36("span", { className: "gbo-count", children: view.hasConstraint ? view.hidden.length : view.hiddenCount })
                   ]
                 }
               ),
-              view.showHiddenRows ? hiddenListed.length ? hiddenListed.map((bot) => row(bot, true)) : /* @__PURE__ */ jsx32("div", { className: "gbo-roster-empty", children: "No hidden bot matches." }) : null
+              view.showHiddenRows ? hiddenListed.length ? hiddenListed.map((bot) => row(bot, true)) : /* @__PURE__ */ jsx36("div", { className: "gbo-roster-empty", children: "No hidden bot matches." }) : null
             ] }) : null
           ] }),
-          showGroups ? /* @__PURE__ */ jsx32(RoomsSection, { query }) : null
+          showGroups ? /* @__PURE__ */ jsx36(RoomsSection, { query }) : null
         ]
       }
     ),
-    /* @__PURE__ */ jsxs29("div", { className: "sidebar__footer gbo-roster-foot", title: roster.rows.length ? `${roster.rows.length} bots` : void 0, children: [
-      /* @__PURE__ */ jsx32("div", { className: "sidebar__fade" }),
-      /* @__PURE__ */ jsx32("div", { className: "account", children: /* @__PURE__ */ jsxs29("span", { className: "account__btn", children: [
-        /* @__PURE__ */ jsx32("span", { className: "account__initials gbo-user-dot", "aria-hidden": "true", children: person.initials }),
-        person.known ? /* @__PURE__ */ jsx32("span", { className: "account__name gbo-user-name", children: person.name }) : null
+    /* @__PURE__ */ jsxs33("div", { className: "sidebar__footer gbo-roster-foot", title: roster.rows.length ? `${roster.rows.length} bots` : void 0, children: [
+      /* @__PURE__ */ jsx36("div", { className: "sidebar__fade" }),
+      /* @__PURE__ */ jsx36("div", { className: "account", children: /* @__PURE__ */ jsxs33("span", { className: "account__btn", children: [
+        /* @__PURE__ */ jsx36("span", { className: "account__initials gbo-user-dot", "aria-hidden": "true", children: person.initials }),
+        person.known ? /* @__PURE__ */ jsx36("span", { className: "account__name gbo-user-name", children: person.name }) : null
       ] }) }),
-      canOpenSettings() ? /* @__PURE__ */ jsx32("button", { type: "button", className: "icon-btn gbo-foot-btn", title: "Hermes settings", "aria-label": "Open Hermes settings", onClick: () => void openSettings(), children: /* @__PURE__ */ jsx32(IconSettings, {}) }) : null
+      canOpenSettings() ? /* @__PURE__ */ jsx36("button", { type: "button", className: "icon-btn gbo-foot-btn", title: "Hermes settings", "aria-label": "Open Hermes settings", onClick: () => void openSettings(), children: /* @__PURE__ */ jsx36(IconSettings, {}) }) : null
     ] }),
-    /* @__PURE__ */ jsx32(RosterDialogs, {}),
-    /* @__PURE__ */ jsx32(
+    /* @__PURE__ */ jsx36(RosterDialogs, {}),
+    /* @__PURE__ */ jsx36(
       Confirm,
       {
         open: Boolean(sectionDelete),
@@ -66451,6 +68009,8 @@ var CONTRACT_EVENTS = Object.freeze([
   "tool.generating",
   "tool.start",
   "tool.complete",
+  // Hidden-instruction warnings on tool rows (core/outputRisk.js).
+  "tool.output_risk",
   "status.update",
   "message.reaction",
   "session.usage",
@@ -66500,6 +68060,7 @@ var CONTRACT = Object.freeze([
   { id: "bridge.readFileDataUrl", kind: "bridge", target: "readFileDataUrl", used: "app.ts: local media reads (falls back to api)", required: false },
   { id: "bridge.getMachineProfile", kind: "bridge", target: "getMachineProfile", used: "app.ts: the user's name for the roster", required: false },
   { id: "bridge.openExternal", kind: "bridge", target: "openExternal", used: "slackActions.ts openExternalLink: Add to Slack, and a source link the SDK's ctx.os.openExternal refused (SourceLink.tsx; falls back to window.open)", required: false },
+  { id: "bridge.uiPreferences", kind: "bridge", target: "uiPreferences", used: "app.ts syncHostSettings (core/hostSettings.js): the classic interface while the override is on, restored when it is off; absent → a one-time banner", required: false },
   { id: "bridge.requestMicrophoneAccess", kind: "bridge", target: "requestMicrophoneAccess", used: "Voice.tsx: the microphone prompt", required: false },
   // Gateway events.
   ...CONTRACT_EVENTS.map((name) => ({ id: `event.${name}`, kind: "event", target: name, used: "session.js / reducer.js / rosterActions.ts / Screen.tsx event tap", required: false })),
@@ -66539,8 +68100,10 @@ function probeEntry(entry, env) {
         if (!store || typeof store.getItem !== "function") return "unprobed";
         return store.getItem(entry.target) !== null ? "ok" : null;
       }
-      case "bridge":
-        return typeof env.bridge?.[entry.target] === "function" ? "ok" : null;
+      case "bridge": {
+        const door = env.bridge?.[entry.target];
+        return typeof door === "function" || door && typeof door === "object" ? "ok" : null;
+      }
       case "event":
         return env.events ? env.events.count(entry.target) > 0 ? "seen" : "unseen" : "unprobed";
       case "event-prefix":
@@ -66565,19 +68128,19 @@ function probeContract(env = {}, contract = CONTRACT) {
 }
 function contractNotice(result) {
   if (!result || result.ok || !result.missing?.length) return null;
-  const list = result.missing.slice(0, 3).join(", ") + (result.missing.length > 3 ? "…" : "");
+  const list2 = result.missing.slice(0, 3).join(", ") + (result.missing.length > 3 ? "…" : "");
   return {
     kind: "info",
     title: "Grokbot Override: Hermes changed",
-    message: `Some Hermes internals the override relies on were not found (${list}). It keeps working where it can; run "Grokbot Override: self-check" from the command palette (⌘K / Ctrl+K) for details.`
+    message: `Some Hermes internals the override relies on were not found (${list2}). It keeps working where it can; run "Grokbot Override: self-check" from the command palette (⌘K / Ctrl+K) for details.`
   };
 }
 
 // src/ui/UsageMeter.tsx
-import { jsx as jsx33, jsxs as jsxs30 } from "react/jsx-runtime";
+import { jsx as jsx37, jsxs as jsxs34 } from "react/jsx-runtime";
 function Bar({ percent }) {
   if (percent === null) return null;
-  return /* @__PURE__ */ jsx33("span", { className: `gbo-meter-bar${percent >= 80 ? " is-high" : ""}`, role: "meter", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": percent, "aria-label": "Context used", children: /* @__PURE__ */ jsx33("span", { style: { width: `${percent}%` } }) });
+  return /* @__PURE__ */ jsx37("span", { className: `gbo-meter-bar${percent >= 80 ? " is-high" : ""}`, role: "meter", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": percent, "aria-label": "Context used", children: /* @__PURE__ */ jsx37("span", { style: { width: `${percent}%` } }) });
 }
 function UsageStatusChip() {
   const u = useStore(roster2.usage);
@@ -66585,10 +68148,10 @@ function UsageStatusChip() {
   const label = usageContextLabel(u.usage);
   if (!enabled || !u.runtimeId || !label) return null;
   const cost = costLabel(u.usage);
-  return /* @__PURE__ */ jsxs30("span", { "data-gbo-root": "", className: "gbo-status-meter", style: { height: "auto", width: "auto" }, title: "Open Bot Chat: context used", children: [
-    /* @__PURE__ */ jsx33(Bar, { percent: contextPercent(u.usage) }),
-    /* @__PURE__ */ jsx33("span", { children: label }),
-    cost ? /* @__PURE__ */ jsxs30("span", { children: [
+  return /* @__PURE__ */ jsxs34("span", { "data-gbo-root": "", className: "gbo-status-meter", style: { height: "auto", width: "auto" }, title: "Open Bot Chat: context used", children: [
+    /* @__PURE__ */ jsx37(Bar, { percent: contextPercent(u.usage) }),
+    /* @__PURE__ */ jsx37("span", { children: label }),
+    cost ? /* @__PURE__ */ jsxs34("span", { children: [
       "· ",
       cost
     ] }) : null
@@ -66658,7 +68221,7 @@ function unwireParity() {
 }
 
 // src/index.tsx
-import { jsx as jsx34 } from "react/jsx-runtime";
+import { jsx as jsx38 } from "react/jsx-runtime";
 var contractEvents = createEventLog();
 var NOTICE_FLAG = "__grokbotOverrideContractNoticed";
 var CONTRACT_PROBE_MS = 8e3;
@@ -66726,16 +68289,32 @@ function withContractReport(ctx) {
   const files = ctx?.files;
   if (!files || typeof files.writeText !== "function") return ctx;
   const wrapped = Object.create(files);
-  wrapped.writeText = (scope, name, text3, ...rest) => {
+  wrapped.writeText = (scope, name, text3, ...rest2) => {
     if (scope === "data" && name === "self-check.json") {
       try {
         text3 = JSON.stringify({ ...JSON.parse(text3), contract: runContractProbe() }, null, 2);
       } catch {
       }
     }
-    return files.writeText(scope, name, text3, ...rest);
+    return files.writeText(scope, name, text3, ...rest2);
   };
   return { ...ctx, files: wrapped };
+}
+function overrideShortcuts() {
+  const withBot = (run) => () => {
+    const bot = findBot(app.selectedKey.get());
+    if (bot) run(bot);
+  };
+  return [
+    { id: "toggle", label: "Grokbot Override: toggle", category: "view", run: () => setEnabled(!app.enabled.get()) },
+    { id: "show-work", label: "Grokbot Override: show work rows", category: "view", run: () => setShowWork(!app.showWork.get()) },
+    { id: "back", label: "Grokbot Override: back to the override roster", category: "navigation", run: () => backToOverride() },
+    { id: "open-stock", label: "Grokbot Override: open Hermes Bot Mode for this bot", category: "navigation", run: () => void openInBotMode(void 0) },
+    { id: "new-bot", label: "Grokbot Override: new bot", category: "session", run: () => openDialog({ kind: "create" }) },
+    { id: "edit-bot", label: "Grokbot Override: edit this bot’s profile", category: "session", run: withBot((bot) => openDialog({ kind: "edit", bot })) },
+    { id: "new-job", label: "Grokbot Override: new scheduled job for this bot", category: "session", run: withBot((bot) => openDialog({ kind: "cron-edit", bot, job: null })) },
+    { id: "screen", label: "Grokbot Override: open this bot’s computer", category: "view", run: withBot((bot) => openBotScreen(bot)) }
+  ];
 }
 var index_default = {
   id: PLUGIN_ID,
@@ -66744,13 +68323,13 @@ var index_default = {
   description: 'A chat-app Bot Mode screen (roster, Bot Chat, profile panel) on the same chats and gateway as Hermes Bot Mode. Command palette (⌘K / Ctrl+K): "Grokbot Override: toggle" switches back to stock Bot Mode instantly.',
   register(ctx) {
     setRenderers({
-      roster: () => /* @__PURE__ */ jsx34(OverrideBoundary, { area: "roster", children: /* @__PURE__ */ jsx34(RosterPane, {}) }),
-      workspace: () => /* @__PURE__ */ jsx34(OverrideBoundary, { area: "chat", children: /* @__PURE__ */ jsx34(ChatWorkspace, {}) }),
+      roster: () => /* @__PURE__ */ jsx38(OverrideBoundary, { area: "roster", children: /* @__PURE__ */ jsx38(RosterPane, {}) }),
+      workspace: () => /* @__PURE__ */ jsx38(OverrideBoundary, { area: "chat", children: /* @__PURE__ */ jsx38(ChatWorkspace, {}) }),
       tab: (slot) => {
         trackChatSlot(slot);
-        return /* @__PURE__ */ jsx34(OverrideBoundary, { area: "chat", children: /* @__PURE__ */ jsx34(ChatWorkspace, { slot }) });
+        return /* @__PURE__ */ jsx38(OverrideBoundary, { area: "chat", children: /* @__PURE__ */ jsx38(ChatWorkspace, { slot }) });
       },
-      room: (slot) => /* @__PURE__ */ jsx34(OverrideBoundary, { area: "room", children: /* @__PURE__ */ jsx34(RoomWorkspace, { slot }) })
+      room: (slot) => /* @__PURE__ */ jsx38(OverrideBoundary, { area: "room", children: /* @__PURE__ */ jsx38(RoomWorkspace, { slot }) })
     });
     ctx.registerMany([
       {
@@ -66843,8 +68422,16 @@ var index_default = {
         id: "usage-meter",
         area: sdk.STATUSBAR_AREAS?.right ?? "statusBar.right",
         order: 90,
-        render: () => /* @__PURE__ */ jsx34(OverrideBoundary, { area: "usage", compact: true, children: /* @__PURE__ */ jsx34(UsageStatusChip, {}) })
+        render: () => /* @__PURE__ */ jsx38(OverrideBoundary, { area: "usage", compact: true, children: /* @__PURE__ */ jsx38(UsageStatusChip, {}) })
       },
+      // Hermes's shortcuts panel (⌘/): the override's own actions, listed
+      // under Hermes's categories and unbound by default (no clash with a
+      // built-in chord); bind any of them there (batch 43 item 4b).
+      ...overrideShortcuts().map((shortcut) => ({
+        id: `kb-${shortcut.id}`,
+        area: KEYBINDS_AREA2,
+        data: { id: `${PLUGIN_ID}.${shortcut.id}`, category: shortcut.category, defaults: [], label: shortcut.label, run: shortcut.run }
+      })),
       {
         id: "palette-self-check",
         area: PALETTE_AREA2,

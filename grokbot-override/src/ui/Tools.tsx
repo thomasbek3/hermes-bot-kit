@@ -8,6 +8,7 @@
 import * as React from 'react'
 
 import { diffLines, hasDetail } from '../core/tools.js'
+import { riskChipLabel, riskCount, riskTooltip } from '../core/outputRisk.js'
 import { foldLabel } from '../core/workTime.js'
 import { IconChevron } from './icons'
 import { OwnerMedia } from './Media'
@@ -47,28 +48,55 @@ function Diff({ diff }: { diff: string }) {
   )
 }
 
+/** The red badge on a tool row Hermes flagged (`tool.output_risk`, core/
+ *  outputRisk.js): Hermes's reason in the tooltip, never the output itself. */
+export function RiskBadge({ risk }: { risk: any }) {
+  if (!risk) return null
+  const tip = riskTooltip(risk)
+  return (
+    <span className="gbo-risk-badge" role="img" aria-label={tip} title={tip}>
+      ⚠
+    </span>
+  )
+}
+
+/** "⚠ N warnings" on a fold line, so a warning shows while rows are closed. */
+export function RiskChip({ count }: { count: number }) {
+  if (!count) return null
+  const label = riskChipLabel(count)
+  return (
+    <span className="gbo-risk-chip" title="Hermes flagged tool output in this turn as possibly carrying hidden instructions. Open the rows to see which.">
+      {label}
+    </span>
+  )
+}
+
 function ToolRow({ tool, bot }: { tool: any; bot: any }) {
   const mark = <span className="gbo-tool-mark">{tool.status === 'error' ? '!' : '✓'}</span>
   const dur = Number(tool.duration) >= 1 ? <span className="gbo-tool-dur">{Math.round(tool.duration)}s</span> : null
+  const risk = tool.risk ? <RiskBadge risk={tool.risk} /> : null
+  const flagged = tool.risk ? ' is-flagged' : ''
   if (!hasDetail(tool)) {
     return (
-      <li className={`is-${tool.status}`}>
+      <li className={`is-${tool.status}${flagged}`}>
         {mark}
         <span className="gbo-tool-label" title={tool.summary || tool.label}>
           {tool.label}
         </span>
+        {risk}
         {dur}
       </li>
     )
   }
   return (
-    <li className={`is-${tool.status} has-detail`}>
+    <li className={`is-${tool.status} has-detail${flagged}`}>
       <details className="gbo-tool-detail">
         <summary>
           {mark}
           <span className="gbo-tool-label" title={tool.summary || tool.label}>
             {tool.label}
           </span>
+          {risk}
           {dur}
         </summary>
         {tool.summary ? <div className="gbo-card-desc">{tool.summary}</div> : null}
@@ -120,6 +148,7 @@ export function ToolGroup({ item, bot }: { item: any; bot: any }) {
           <summary>
             <IconChevron />
             {foldLabel({ done, workedMs: item.workedMs, toolSecs: secs })}
+            <RiskChip count={riskCount(item.tools)} />
           </summary>
           <ul>
             {item.tools

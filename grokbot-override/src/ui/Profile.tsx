@@ -24,6 +24,9 @@ import { Select } from './kit'
 import { loadBotApprovalMode, loadBotModel, loadBotModelSettings, runJob, setBotApprovalMode } from './rosterActions'
 import { openBotScreen, useScreenThumb } from './Screen'
 import { SlackStatusCard, SuggestedSlack } from './SlackSetup'
+import { TriggersSection } from './Triggers'
+import { PermissionsSection } from './Permissions'
+import { MemorySection } from './Memory'
 import { useStore } from './store'
 import { OverlayScroll } from './OverlayScroll'
 
@@ -218,6 +221,10 @@ export function ProfilePanel({ bot, onClose }: { bot: any; onClose?: () => void 
       </div>
       <div className="details__sections">
 
+      {/* Batch 43: the bot's own webhook triggers, right above its schedule
+          (Slack keeps its place between the jobs and Computer). */}
+      <TriggersSection bot={bot} />
+
       <section className="gbo-panel-section">
         <div className="section-label section-label--row gbo-panel-label">
           <span>Scheduled</span>
@@ -304,6 +311,10 @@ export function ProfilePanel({ bot, onClose }: { bot: any; onClose?: () => void 
 
       <ModelCard bot={bot} />
       <ApprovalCard bot={bot} />
+      {/* Batch 43: the standing allow / block lists, under the mode they refine. */}
+      <PermissionsSection bot={bot} />
+      {/* Batch 43: what the bot keeps about the work and about you. */}
+      <MemorySection bot={bot} />
 
       <section className="gbo-panel-section">
         <div className="section-label gbo-panel-label">

@@ -326,6 +326,16 @@ a.gbo-src-host.is-bare .gbo-src-label { font-size: var(--gbo-src-label-size, 15p
 .md .aui-md img { max-width: 100%; border-radius: 8px; }
 /* Small images and emoji inside a line of text sit on the text. */
 .md .aui-md :is(p, li) > img { display: inline-block; height: 1.15em; width: auto; vertical-align: -0.2em; border-radius: 3px; }
+/* Your markdown (batch 43 item 4a) keeps the bubble's own colours: links,
+   markers, quotes and code take the bubble's text colour, not the bot
+   bubble's greys. */
+.bubble.is-user .md .aui-md, .bubble.is-user .md .aui-md :is(a, a:hover, blockquote, strong, b, h1, h2, h3, h4) { color: inherit; }
+.bubble.is-user .md .aui-md a { text-decoration-color: currentColor; }
+.bubble.is-user .md .aui-md li::marker { color: inherit; opacity: 0.75; }
+.bubble.is-user .md .aui-md blockquote { border-left-color: currentColor; opacity: 0.85; }
+.bubble.is-user .md .aui-md :not(pre) > code { background: #FFFFFF2E; box-shadow: none; }
+.bubble.is-user .md .aui-md pre { background: #0000001F; color: inherit; max-width: 100%; }
+.bubble.is-user .md .aui-md :is(th, td) { border-bottom-color: #FFFFFF40; }
 .gbo-media { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 /* Files a bot sends (ui/Media.tsx FileCard): one card each under the
    bubble, stacked 8px apart; a white rounded card with a soft ring and
@@ -530,6 +540,18 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
   color: transparent; background: linear-gradient(90deg, var(--color-text-tertiary) 0%, var(--color-text-tertiary) 35%, var(--color-text-primary) 50%, var(--color-text-tertiary) 65%, var(--color-text-tertiary) 100%);
   background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; animation: shimmer 1.4s linear infinite;
 }
+/* Hidden-instruction warnings (core/outputRisk.js): a small red mark on the
+   tool row, and a chip beside the fold line so it shows while rows are closed. */
+.gbo-risk-badge {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: var(--radius-full);
+  font-size: 10px; line-height: 16px; color: var(--color-danger-text); background: var(--color-danger-bg); cursor: help;
+}
+.gbo-risk-chip {
+  display: inline-flex; align-items: center; flex: none; margin-left: 4px; padding: 0 6px; height: 16px; border-radius: var(--radius-full); white-space: nowrap;
+  font-size: 11px; line-height: 16px; color: var(--color-danger-text); background: var(--color-danger-bg); cursor: help;
+}
+.gbo-work-fold { display: flex; align-items: center; min-width: 0; }
+.gbo-work-fold .gbo-work-fold-btn { min-width: 0; }
 .gbo-tools-wrap.is-in-fold { margin: 0; }
 .gbo-tools.is-open-list ul { margin-top: 2px; }
 
@@ -861,6 +883,75 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
 .gbo-slack-card.is-status { height: auto; min-height: 48px; }
 .gbo-slack-card .gbo-slack-card-sub.is-error { color: var(--color-danger-text); }
 .gbo-slack-card .gbo-slack-card-sub.is-warn { color: var(--color-warn-text); }
+/* Batch 43 sections (Triggers, Permissions, Memory; ui/InsightSection.tsx):
+   a section label that opens in place with a quiet count; detail only when
+   open; rows in the job idiom (hover actions, the reference's toggle).
+   Everything wraps or ellipsises at the narrow panel width. */
+.gbo-insight-label { gap: 6px; }
+.gbo-insight-toggle {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 0; border: 0; background: none;
+  font: inherit; color: inherit; letter-spacing: inherit; cursor: pointer;
+}
+.gbo-insight-toggle:hover { color: var(--color-text-primary); }
+.gbo-insight-toggle svg { width: 12px; height: 12px; opacity: 0.56; transition: transform 160ms var(--ease-out); }
+.gbo-insight.is-open .gbo-insight-toggle svg { transform: rotate(180deg); }
+.gbo-insight-count {
+  min-width: 18px; height: 18px; padding: 0 6px; border-radius: var(--radius-full); background: var(--color-bg-tertiary);
+  font-size: 11px; line-height: 18px; text-align: center; color: var(--color-text-secondary);
+}
+.gbo-insight-count.is-new { background: var(--bot-action, var(--color-primary)); color: #FFFFFF; }
+.gbo-insight-body { gap: 2px; min-width: 0; }
+.gbo-insight-row { position: relative; height: auto; min-height: 40px; align-items: flex-start; }
+.gbo-insight-row .panel-row__icon { margin-top: 1px; }
+.gbo-insight-row .panel-row__sub { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.gbo-insight-row > .toggle { margin-top: 2px; }
+.gbo-insight-row:hover .gbo-job-actions, .gbo-insight-row:focus-within .gbo-job-actions { opacity: 1; pointer-events: auto; }
+.gbo-insight-row .gbo-job-actions { top: 6px; transform: none; }
+.gbo-insight-row:not(:has(> .toggle)) .gbo-job-actions { right: 6px; }
+.gbo-insight-unreachable { color: var(--color-text-secondary); }
+.gbo-insight-needs, .gbo-insight-secret {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 8px; border-radius: 8px;
+  font-size: 13px; line-height: 18px; color: var(--color-text-secondary); overflow-wrap: anywhere;
+}
+.gbo-insight-secret { background: var(--color-bg-subtle); box-shadow: var(--color-border-tertiary) 0 0 0 0.5px inset; }
+.gbo-insight-secret-title { color: var(--color-ink); }
+.gbo-insight-kv { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
+.gbo-insight-k { flex: none; width: 44px; color: var(--color-text-tertiary); font-size: 12px; }
+.gbo-insight-v {
+  flex: 1 1 0; min-width: 0; padding: 2px 6px; border-radius: 6px; background: var(--color-code-block);
+  font-family: var(--font-mono-stack); font-size: 12px; line-height: 18px; color: var(--color-ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: all;
+}
+.gbo-insight-note { padding: 6px 8px; font-size: 12px; line-height: 16px; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.gbo-insight-form { display: flex; flex-direction: column; gap: 10px; padding: 8px; min-width: 0; }
+.gbo-insight-form .gbo-input, .gbo-insight-form .gbo-select, .gbo-insight-form .gbo-textarea { font-size: 13px; padding: 6px 10px; }
+.gbo-insight-form-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.gbo-copy-btn svg { width: 14px; height: 14px; }
+/* Permissions: two short lists, each with its own add row. */
+.gbo-perm-list { display: flex; flex-direction: column; gap: 2px; padding: 4px 0; min-width: 0; }
+.gbo-perm-list + .gbo-perm-list { border-top: 0.5px solid var(--color-border-tertiary); margin-top: 4px; padding-top: 8px; }
+.gbo-perm-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 4px 0 8px; min-height: 22px; }
+.gbo-perm-title { font-size: 13px; line-height: 18px; color: var(--color-ink); }
+.gbo-perm-hint { padding: 0 8px 2px; font-size: 12px; line-height: 16px; color: var(--color-text-tertiary); }
+.gbo-perm-row { min-height: 32px; align-items: center; }
+.gbo-perm-row .gbo-perm-label { white-space: normal; overflow-wrap: anywhere; }
+.gbo-perm-row .gbo-job-actions { top: 50%; transform: translateY(-50%); }
+.gbo-perm-preview { font-size: 12px; line-height: 16px; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.gbo-perm-preview.is-hermes { color: var(--color-ink); }
+/* Memory: plain sentences, a small NEW tag, the learned skills under them. */
+.gbo-memory-row { min-height: 32px; }
+.gbo-memory-edit.is-orphan .gbo-memory-orphan { padding: 0 0 4px; color: var(--color-ink); }
+.gbo-memory-text { display: block; font-size: 13px; line-height: 18px; color: var(--color-ink); white-space: normal; overflow-wrap: anywhere; }
+.gbo-memory-new {
+  display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 4px; vertical-align: 1px;
+  font-size: 10px; line-height: 14px; font-weight: 600; letter-spacing: 0.4px; color: #FFFFFF; background: var(--bot-action, var(--color-primary));
+}
+.gbo-memory-row .gbo-job-actions { top: 4px; transform: none; right: 6px; }
+.gbo-memory-skill-text {
+  margin: 2px 8px 6px; padding: 8px 10px; max-height: 220px; overflow: auto; border-radius: 8px; background: var(--color-bg-subtle);
+  font-family: var(--font-mono-stack); font-size: 12px; line-height: 18px; color: var(--color-text-secondary); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.gbo-memory-skill .gbo-link-btn { padding: 0 6px; font-size: 12px; }
 /* The Model card: one setting row, the model name and a chevron on the right. */
 .gbo-model-row { height: 36px; padding: 6px 8px; gap: 12px; cursor: pointer; }
 .gbo-model-row:hover { background: var(--color-bg-hover); }
