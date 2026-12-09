@@ -292,6 +292,14 @@ removal steps from that plugin's README (for example
 
 What you get:
 
+- **What Hermes knows, per bot.** Three collapsed sections in the profile panel:
+  **Triggers** (the bot's webhooks: create, switch on/off, delete, copy the URL),
+  **Permissions** (what runs without asking and what is always blocked, in
+  plain English) and **Memory** (what the bot remembers about the work and
+  about you, new entries marked, edit or forget any of it, plus the skills it
+  learned). A red ⚠ marks tool output Hermes flagged as possibly carrying
+  hidden instructions. Turning the override on switches Hermes to its classic
+  interface; turning it off puts your setting back.
 - **One-click Add to Slack.** In a bot's profile panel: **Connect** → you click
   **Allow** in your browser → **Connected**, and the bot sends you a welcome DM.
   One click (**Remove from Slack**) removes it again. Every new bot's Slack app
