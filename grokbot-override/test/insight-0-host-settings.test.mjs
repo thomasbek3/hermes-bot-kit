@@ -42,9 +42,10 @@ test('on: the classic interface is applied and what was there is saved first', a
   const bridge = machine({ [SHELL_KEY]: 'true' })
   const storage = memoryStorage()
   const result = await applyHostSettings({ bridge, storage })
-  assert.deepEqual(result, { status: 'applied', keys: [SHELL_KEY] })
+  assert.deepEqual(result, { status: 'applied', keys: [SHELL_KEY], wrote: true })
   assert.deepEqual(bridge.writes, [{ values: { [SHELL_KEY]: 'false' } }], 'one write through the door, nothing else')
-  assert.deepEqual(storage.get(HOST_SETTINGS_KEY), { [SHELL_KEY]: { previous: 'true', applied: 'false' } })
+  const { previous, applied, confirmed } = storage.get(HOST_SETTINGS_KEY)[SHELL_KEY]
+  assert.deepEqual({ previous, applied, confirmed }, { previous: 'true', applied: 'false', confirmed: true }, 'recorded, and confirmed once the write landed')
   // Again (a later start): nothing is captured twice, nothing is written.
   assert.equal((await applyHostSettings({ bridge, storage })).status, 'already')
   assert.equal(bridge.writes.length, 1)
@@ -56,7 +57,7 @@ test('off: exactly what the user had comes back (a never-chosen default is remov
   await applyHostSettings({ bridge, storage })
   assert.equal(bridge.state.values[SHELL_KEY], 'false')
   const result = await restoreHostSettings({ bridge, storage })
-  assert.deepEqual(result, { status: 'restored', restored: [SHELL_KEY], kept: [] })
+  assert.deepEqual(result, { status: 'restored', restored: [SHELL_KEY], kept: [], wrote: true })
   assert.equal(SHELL_KEY in bridge.state.values, false, 'back to no choice at all')
   assert.deepEqual(storage.get(HOST_SETTINGS_KEY), {})
 })
@@ -67,7 +68,7 @@ test('a value the user changed while the override was on is kept', async () => {
   await applyHostSettings({ bridge, storage })
   bridge.state.values[SHELL_KEY] = 'true' // the user switched the redesign back on in Settings
   const result = await restoreHostSettings({ bridge, storage })
-  assert.deepEqual(result, { status: 'nothing', restored: [], kept: [SHELL_KEY] })
+  assert.deepEqual(result, { status: 'nothing', restored: [], kept: [SHELL_KEY], wrote: false })
   assert.equal(bridge.writes.length, 1, 'no write over the user\'s choice')
   assert.deepEqual(storage.get(HOST_SETTINGS_KEY), {}, 'and the record is cleared')
 })

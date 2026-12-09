@@ -45216,11 +45216,11 @@ function survivorRowIdsFrom(result) {
   const rawMap = result?.survivor_row_id_map;
   if (rawMap && typeof rawMap === "object" && !Array.isArray(rawMap)) {
     const parsed2 = /* @__PURE__ */ new Map();
-    for (const [oldId, newId] of Object.entries(rawMap)) {
+    for (const [oldId, newId2] of Object.entries(rawMap)) {
       const previous = Number(oldId);
       if (!Number.isInteger(previous)) continue;
-      if (newId === null) parsed2.set(previous, null);
-      else if (typeof newId === "number" && Number.isInteger(newId)) parsed2.set(previous, newId);
+      if (newId2 === null) parsed2.set(previous, null);
+      else if (typeof newId2 === "number" && Number.isInteger(newId2)) parsed2.set(previous, newId2);
     }
     return parsed2;
   }
@@ -49262,84 +49262,154 @@ function capability(bridge) {
   const prefs = bridge?.uiPreferences;
   return prefs && typeof prefs.read === "function" && typeof prefs.write === "function" ? prefs : null;
 }
+var PENDING_STALE_MS = 3e4;
+var newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 function cleanRecord(raw) {
   const out = {};
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
   for (const [key, entry] of Object.entries(raw)) {
     if (!entry || typeof entry !== "object") continue;
+    if (typeof entry.applied !== "string") continue;
     const previous = typeof entry.previous === "string" ? entry.previous : null;
-    if (typeof entry.applied === "string") out[key] = { previous, applied: entry.applied };
+    out[key] = {
+      previous,
+      applied: entry.applied,
+      id: typeof entry.id === "string" ? entry.id : "legacy",
+      confirmed: entry.confirmed !== false,
+      at: Number.isFinite(entry.at) ? entry.at : 0
+    };
   }
   return out;
+}
+var readRecord = (storage) => cleanRecord(storage.get(HOST_SETTINGS_KEY, {}));
+function updateEntries(storage, ids, change) {
+  const record = readRecord(storage);
+  let changed = false;
+  for (const [key, id] of Object.entries(ids)) {
+    const entry = record[key];
+    if (!entry || entry.id !== id) continue;
+    const next = change(entry, key);
+    if (next) record[key] = next;
+    else delete record[key];
+    changed = true;
+  }
+  if (changed) storage.set(HOST_SETTINGS_KEY, record);
 }
 var valueOf = (snapshot, key) => {
   const value = snapshot?.values?.[key];
   return typeof value === "string" ? value : null;
 };
-async function applyHostSettings({ bridge, storage, needed = NEEDED_SETTINGS }) {
+var isStale = (entry, now) => !entry.confirmed && now - entry.at > PENDING_STALE_MS;
+async function applyHostSettings({ bridge, storage, needed = NEEDED_SETTINGS, now = Date.now }) {
   const prefs = capability(bridge);
-  if (!prefs) return { status: "unsupported", keys: [] };
+  if (!prefs) return { status: "unsupported", keys: [], wrote: false };
   let snapshot;
   try {
     snapshot = await prefs.read();
   } catch {
-    return { status: "failed", keys: [] };
+    return { status: "failed", keys: [], wrote: false };
   }
-  if (!snapshot?.exists) return { status: "unsupported", keys: [] };
-  const record = cleanRecord(storage.get(HOST_SETTINGS_KEY, {}));
+  if (!snapshot?.exists) return { status: "unsupported", keys: [], wrote: false };
+  const record = readRecord(storage);
+  const at = now();
   const values = {};
-  const next = { ...record };
+  const fresh = {};
+  const revive = {};
+  let pending = false;
   for (const need of needed) {
-    if (record[need.key]) continue;
     const current = valueOf(snapshot, need.key);
+    const entry = record[need.key];
+    if (entry) {
+      if (current === entry.applied) {
+        if (!entry.confirmed) revive[need.key] = entry.id;
+        continue;
+      }
+      if (entry.confirmed) continue;
+      if (!isStale(entry, at)) {
+        pending = true;
+        continue;
+      }
+      revive[need.key] = entry.id;
+      values[need.key] = entry.applied;
+      continue;
+    }
     if (current === need.value) continue;
-    next[need.key] = { previous: current, applied: need.value };
+    const id = newId();
+    record[need.key] = { previous: current, applied: need.value, id, confirmed: false, at };
+    fresh[need.key] = id;
     values[need.key] = need.value;
   }
   const keys2 = Object.keys(values);
-  if (!keys2.length) return { status: "already", keys: keys2 };
-  storage.set(HOST_SETTINGS_KEY, next);
+  if (!keys2.length) {
+    if (Object.keys(revive).length) updateEntries(storage, revive, (entry) => ({ ...entry, confirmed: true }));
+    return { status: pending ? "pending" : "already", keys: keys2, wrote: false };
+  }
+  if (Object.keys(fresh).length) storage.set(HOST_SETTINGS_KEY, record);
+  const touched = { ...fresh, ...revive };
   try {
     await prefs.write({ values });
-    return { status: "applied", keys: keys2 };
   } catch {
-    storage.set(HOST_SETTINGS_KEY, record);
-    return { status: "failed", keys: [] };
+    updateEntries(storage, fresh, () => null);
+    return { status: "failed", keys: [], wrote: false };
   }
+  updateEntries(storage, touched, (entry) => ({ ...entry, confirmed: true }));
+  return { status: "applied", keys: keys2, wrote: true };
 }
-async function restoreHostSettings({ bridge, storage }) {
-  const record = cleanRecord(storage.get(HOST_SETTINGS_KEY, {}));
+async function restoreHostSettings({ bridge, storage, now = Date.now }) {
+  const record = readRecord(storage);
   const entries = Object.entries(record);
-  if (!entries.length) return { status: "nothing", restored: [], kept: [] };
+  if (!entries.length) return { status: "nothing", restored: [], kept: [], wrote: false };
   const prefs = capability(bridge);
-  if (!prefs) return { status: "unsupported", restored: [], kept: [] };
+  if (!prefs) return { status: "unsupported", restored: [], kept: [], wrote: false };
   let snapshot;
   try {
     snapshot = await prefs.read();
   } catch {
-    return { status: "failed", restored: [], kept: [] };
+    return { status: "failed", restored: [], kept: [], wrote: false };
   }
+  const at = now();
   const values = {};
+  const restoring = {};
+  const dropping = {};
   const kept = [];
+  let pending = false;
   for (const [key, entry] of entries) {
-    if (valueOf(snapshot, key) === entry.applied) values[key] = entry.previous;
-    else kept.push(key);
+    if (valueOf(snapshot, key) === entry.applied) {
+      values[key] = entry.previous;
+      restoring[key] = entry.id;
+    } else if (entry.confirmed) {
+      kept.push(key);
+      dropping[key] = entry.id;
+    } else if (isStale(entry, at)) {
+      dropping[key] = entry.id;
+    } else {
+      pending = true;
+    }
   }
   const restored = Object.keys(values);
-  try {
-    if (restored.length) await prefs.write({ values });
-  } catch {
-    return { status: "failed", restored: [], kept };
+  if (restored.length) {
+    try {
+      await prefs.write({ values });
+    } catch {
+      return { status: "failed", restored: [], kept, wrote: false };
+    }
   }
-  storage.set(HOST_SETTINGS_KEY, {});
-  return { status: restored.length ? "restored" : "nothing", restored, kept };
+  updateEntries(storage, { ...restoring, ...dropping }, () => null);
+  const status = restored.length ? "restored" : pending ? "pending" : "nothing";
+  return { status, restored, kept, wrote: restored.length > 0 };
+}
+function hasHostRecord(storage) {
+  return Object.keys(readRecord(storage)).length > 0;
 }
 function createHostSettingsSync(reconcile) {
   let wanted = false;
   let tail = Promise.resolve();
   return function request2(on) {
-    wanted = Boolean(on);
-    const run = () => reconcile(wanted);
+    if (on !== void 0) wanted = Boolean(on);
+    const run = async () => {
+      const result = await reconcile(wanted);
+      if (result && (result.wrote || result.status === "pending")) await reconcile(wanted);
+    };
     tail = tail.then(run, run).catch(() => void 0);
     return tail;
   };
@@ -55437,14 +55507,32 @@ async function reconcileHostSettings(on) {
   try {
     if (!on) {
       app.hostBanner.set(false);
-      await restoreHostSettings({ bridge: desktopBridge(), storage: hostStorage });
-      return;
+      return await restoreHostSettings({ bridge: desktopBridge(), storage: hostStorage });
     }
     const result = await applyHostSettings({ bridge: desktopBridge(), storage: hostStorage });
     const doc = typeof document === "undefined" ? null : document;
     if (result.status === "unsupported" && redesignOnScreen(doc) && !storageGet(BANNER_KEY, false)) app.hostBanner.set(true);
+    return result;
   } catch {
+    return null;
   }
+}
+function onHostStorageEvent(key) {
+  if (isSecondaryWindow() || app.enabled.get()) return;
+  if (key !== null && key !== void 0 && key !== SHELL_KEY && key !== `hermes.plugin.${PLUGIN_ID}.${HOST_SETTINGS_KEY}`) return;
+  if (storageGet("enabled", DEFAULT_ON) !== false) return;
+  if (!hasHostRecord(hostStorage)) return;
+  void hostSettingsSync(false);
+}
+var unwatchHostStorage = null;
+function watchHostStorage() {
+  unwatchHostStorage?.();
+  unwatchHostStorage = null;
+  const target = typeof window === "undefined" ? null : window;
+  if (!target?.addEventListener) return;
+  const listener = (event) => onHostStorageEvent(event?.key);
+  target.addEventListener("storage", listener);
+  unwatchHostStorage = () => target.removeEventListener("storage", listener);
 }
 function openAppearanceSettings() {
   dismissHostBanner();
@@ -55515,8 +55603,12 @@ function start(ctx) {
   app.enabled.set(on);
   if (on) enable();
   if (on) void syncHostSettings(true);
+  else if (!isSecondaryWindow() && hasHostRecord(hostStorage)) void syncHostSettings(false);
+  watchHostStorage();
 }
 function stop() {
+  unwatchHostStorage?.();
+  unwatchHostStorage = null;
   disable();
   stock?.dispose();
   stock = null;

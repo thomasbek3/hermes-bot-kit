@@ -51,7 +51,7 @@ import { resetMarker, SEEN_KEY, seenFrom, stepMarker } from '../core/newMarker.j
 import { createRoom, createRoomController, createRoomRequester, listRooms, ROOM_LIST_MS, roomRoute } from '../core/rooms.js'
 import { createBackgroundPolls, createIdleRotation } from '../core/backgroundPolls.js'
 import { CANONICAL_HYDRATION_TIMEOUT_MS, desktopBridge, host, queryClient, readPluginStorage, sdk } from './sdk'
-import { APPEARANCE_PATH, applyHostSettings, BANNER_KEY, createHostSettingsSync, redesignOnScreen, restoreHostSettings } from '../core/hostSettings.js'
+import { APPEARANCE_PATH, applyHostSettings, BANNER_KEY, createHostSettingsSync, hasHostRecord, HOST_SETTINGS_KEY, redesignOnScreen, restoreHostSettings, SHELL_KEY } from '../core/hostSettings.js'
 // ── roster-side parity (R6 R9 R11-R13 R15 P3 P4 P6 C21 C25) ──
 import { effectiveMeta } from '../core/botMeta.js'
 import { gatewayMetaFor } from '../core/gatewayMeta.js'
@@ -2077,19 +2077,48 @@ export function syncHostSettings(on: boolean): Promise<void> {
 
 const hostSettingsSync = createHostSettingsSync((on: boolean) => reconcileHostSettings(on))
 
-async function reconcileHostSettings(on: boolean) {
+async function reconcileHostSettings(on: boolean): Promise<any> {
   try {
     if (!on) {
       app.hostBanner.set(false)
-      await restoreHostSettings({ bridge: desktopBridge(), storage: hostStorage })
-      return
+      return await restoreHostSettings({ bridge: desktopBridge(), storage: hostStorage })
     }
     const result = await applyHostSettings({ bridge: desktopBridge(), storage: hostStorage })
     const doc: any = typeof document === 'undefined' ? null : document
     if (result.status === 'unsupported' && redesignOnScreen(doc) && !storageGet(BANNER_KEY, false)) app.hostBanner.set(true)
+    return result
   } catch {
     /* settings are a nicety; the override works either way */
+    return null
   }
+}
+
+/** Review round 2 (P2): every window keeps its own queue, but the restore
+ *  record is shared (plugin storage = this origin's localStorage). When
+ *  another window changes that record, or the interface preference changes
+ *  (Hermes's sync fires `storage` for an adopted shared key, sync.ts
+ *  announce), a window that is off while the override is off everywhere
+ *  re-checks the live state, so an apply write that lands after every
+ *  window turned off is still undone. A window that is on never re-applies
+ *  from an event (no tug of war between windows). */
+export function onHostStorageEvent(key: string | null | undefined) {
+  if (isSecondaryWindow() || app.enabled.get()) return
+  if (key !== null && key !== undefined && key !== SHELL_KEY && key !== `hermes.plugin.${PLUGIN_ID}.${HOST_SETTINGS_KEY}`) return
+  if (storageGet('enabled', DEFAULT_ON) !== false) return
+  if (!hasHostRecord(hostStorage)) return
+  void hostSettingsSync(false)
+}
+
+let unwatchHostStorage: null | (() => void) = null
+
+function watchHostStorage() {
+  unwatchHostStorage?.()
+  unwatchHostStorage = null
+  const target: any = typeof window === 'undefined' ? null : window
+  if (!target?.addEventListener) return
+  const listener = (event: any) => onHostStorageEvent(event?.key)
+  target.addEventListener('storage', listener)
+  unwatchHostStorage = () => target.removeEventListener('storage', listener)
 }
 
 /** The banner's button: Settings → Appearance; it is not shown again. */
@@ -2184,9 +2213,15 @@ export function start(ctx: any) {
   if (on) enable()
   // First start (and every start while on): apply what is not applied yet.
   if (on) void syncHostSettings(true)
+  // Off at start with something still recorded (a window closed mid-way):
+  // put the user's value back.
+  else if (!isSecondaryWindow() && hasHostRecord(hostStorage)) void syncHostSettings(false)
+  watchHostStorage()
 }
 
 export function stop() {
+  unwatchHostStorage?.()
+  unwatchHostStorage = null
   disable()
   stock?.dispose()
   stock = null
