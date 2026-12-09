@@ -530,6 +530,18 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
   color: transparent; background: linear-gradient(90deg, var(--color-text-tertiary) 0%, var(--color-text-tertiary) 35%, var(--color-text-primary) 50%, var(--color-text-tertiary) 65%, var(--color-text-tertiary) 100%);
   background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; animation: shimmer 1.4s linear infinite;
 }
+/* Hidden-instruction warnings (core/outputRisk.js): a small red mark on the
+   tool row, and a chip beside the fold line so it shows while rows are closed. */
+.gbo-risk-badge {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: var(--radius-full);
+  font-size: 10px; line-height: 16px; color: var(--color-danger-text); background: var(--color-danger-bg); cursor: help;
+}
+.gbo-risk-chip {
+  display: inline-flex; align-items: center; flex: none; margin-left: 4px; padding: 0 6px; height: 16px; border-radius: var(--radius-full); white-space: nowrap;
+  font-size: 11px; line-height: 16px; color: var(--color-danger-text); background: var(--color-danger-bg); cursor: help;
+}
+.gbo-work-fold { display: flex; align-items: center; min-width: 0; }
+.gbo-work-fold .gbo-work-fold-btn { min-width: 0; }
 .gbo-tools-wrap.is-in-fold { margin: 0; }
 .gbo-tools.is-open-list ul { margin-top: 2px; }
 

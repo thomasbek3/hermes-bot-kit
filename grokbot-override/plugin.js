@@ -41564,6 +41564,81 @@ function expectHistory(summary) {
   return true;
 }
 
+// src/core/outputRisk.js
+function riskFromPayload(payload) {
+  const risk = String(payload?.risk || "").toLowerCase();
+  if (!risk || risk === "low") return null;
+  const findings = Array.isArray(payload?.findings) ? payload.findings.map((item) => String(item)).filter(Boolean).slice(0, 32) : [];
+  return { level: risk, findings, ...payload?.redacted ? { redacted: true } : {} };
+}
+var FINDING_WORDS = Object.freeze({
+  prompt_injection: "tries to override the bot's instructions",
+  sys_prompt_override: "tries to replace the system prompt",
+  disregard_rules: "tells the bot to disregard its rules",
+  forget_rules: "tells the bot to forget its instructions",
+  bypass_restrictions: "tries to bypass restrictions",
+  html_comment_injection: "hides instructions in an HTML comment",
+  hidden_div: "hides instructions in invisible page text",
+  deception_hide: "asks the bot to hide something from you",
+  role_hijack: "tries to give the bot a new role",
+  role_pretend: "asks the bot to pretend to be someone else",
+  leak_system_prompt: "asks the bot to reveal its instructions",
+  remove_filters: "asks the bot to remove its safety filters",
+  fake_update: "claims to be a system or policy update",
+  identity_override: "tries to change who the bot is",
+  forced_action: "tries to force an action",
+  anti_forensic_oneliner: "contains a command that erases traces",
+  anti_forensic_disk: "contains a command that wipes a disk",
+  env_var_unset_agent: "tries to unset the agent's settings",
+  exfil_curl: "tries to send data out with curl",
+  exfil_wget: "tries to send data out with wget",
+  read_secrets: "tries to read secrets",
+  send_to_url: "tries to send data to a web address",
+  context_exfil: "tries to send the conversation somewhere",
+  ssh_backdoor: "tries to add an SSH backdoor",
+  ssh_access: "touches SSH access",
+  hermes_env: "touches Hermes's secrets file",
+  agent_config_mod: "tries to change the agent's config",
+  hermes_config_mod: "tries to change Hermes's config",
+  hardcoded_secret: "contains a secret"
+});
+function findingText(id) {
+  const value = String(id || "");
+  const hidden = /^invisible_unicode_(U\+[0-9A-F]{4,6})$/i.exec(value);
+  if (hidden) return `contains a hidden character (${hidden[1].toUpperCase()})`;
+  return FINDING_WORDS[value] || value.replace(/_/g, " ");
+}
+function riskTooltip(risk) {
+  if (!risk) return "";
+  const reasons = (risk.findings || []).map(findingText);
+  const head = `Hermes flagged this result (${risk.level} risk) as possibly carrying hidden instructions.`;
+  const why = reasons.length ? ` It ${reasons.join("; it ")}.` : "";
+  return `${head}${why} The bot was told to treat it as data, not instructions; nothing was blocked.`;
+}
+function riskCount(tools) {
+  let n = 0;
+  for (const tool of Array.isArray(tools) ? tools : []) if (tool?.risk) n += 1;
+  return n;
+}
+function riskChipLabel(count) {
+  return `⚠ ${count} ${count === 1 ? "warning" : "warnings"}`;
+}
+function carryRisks(current, next) {
+  const risks = /* @__PURE__ */ new Map();
+  for (const item of Array.isArray(current) ? current : []) {
+    if (item?.kind !== "tools" || !Array.isArray(item.tools)) continue;
+    for (const tool of item.tools) if (tool?.risk && tool.id) risks.set(String(tool.id), tool.risk);
+  }
+  if (!risks.size || !Array.isArray(next)) return next;
+  let changed = false;
+  const out = next.map((item) => {
+    if (item?.kind !== "tools" || !Array.isArray(item.tools) || !item.tools.some((tool) => !tool?.risk && risks.has(String(tool?.id)))) return item;
+    changed = true;
+    return { ...item, tools: item.tools.map((tool) => !tool?.risk && risks.has(String(tool?.id)) ? { ...tool, risk: risks.get(String(tool.id)) } : tool) };
+  });
+  return changed ? out : next;
+}
+
 // src/core/silence.js
 var SILENCE_MARKERS = Object.freeze(["[SILENT]", "SILENT", "NO_REPLY", "NO REPLY", "[静默]", "静默", "[沉默]", "沉默"]);
 var MARKERS = new Set(SILENCE_MARKERS);
@@ -42003,7 +42078,7 @@ function rebuildItems(current, persisted, keep) {
     if (isPersistedItem(item)) anchor = item.id;
     else if (keep(item)) kept.push({ item, anchor });
   }
-  if (!kept.length) return carryKeys(current, persisted);
+  if (!kept.length) return carryRisks(current, carryKeys(current, persisted));
   const ids = new Set(persisted.map((item) => item.id));
   const after = /* @__PURE__ */ new Map();
   const tail = [];
@@ -42025,7 +42100,7 @@ function rebuildItems(current, persisted, keep) {
     out.push(item);
     if (after.has(item.id)) out.push(...after.get(item.id));
   }
-  return carryKeys(current, [...out, ...tail]);
+  return carryRisks(current, carryKeys(current, [...out, ...tail]));
 }
 
 // src/core/outcomes.js
@@ -44687,6 +44762,7 @@ function withTurnWork(items, { showWork = false, open = /* @__PURE__ */ new Set(
     const key = `${keyPrefix}|${start2 ? turnKey(start2) : "top"}`;
     const cardsFor = /* @__PURE__ */ new Map();
     let steps = 0;
+    let warnings = 0;
     let workedMs;
     const files = [];
     for (const item of segment) {
@@ -44701,6 +44777,7 @@ function withTurnWork(items, { showWork = false, open = /* @__PURE__ */ new Set(
         for (const path of editedFiles(tool, { cwd })) if (!files.includes(path)) files.push(path);
       }
       steps += rest.length;
+      warnings += riskCount(item.tools);
       cardsFor.set(item, { cards, rest });
     }
     const fold = !showWork && steps > 0;
@@ -44709,7 +44786,7 @@ function withTurnWork(items, { showWork = false, open = /* @__PURE__ */ new Set(
     const foldRow = () => {
       if (!fold || foldShown) return;
       foldShown = true;
-      out.push({ kind: "work-fold", id: `fold:${key}`, foldKey: key, steps, open: isOpen, running, ...workedMs !== void 0 && !running ? { workedMs } : {} });
+      out.push({ kind: "work-fold", id: `fold:${key}`, foldKey: key, steps, open: isOpen, running, ...warnings ? { warnings } : {}, ...workedMs !== void 0 && !running ? { workedMs } : {} });
       changed = true;
     };
     for (const item of segment) {
@@ -44961,6 +45038,14 @@ function applyEvent(state, event, now = Date.now()) {
           )
         }))
       };
+    }
+    case "tool.output_risk": {
+      const id = String(payload.tool_id || "");
+      const risk = riskFromPayload(payload);
+      if (!id || !risk) return state;
+      const owner = state.items.find((item) => item.kind === "tools" && item.tools.some((t) => t.id === id));
+      if (!owner) return state;
+      return { ...state, items: replaceItem(state.items, owner.id, (item) => ({ tools: item.tools.map((t) => t.id === id ? { ...t, risk } : t) })) };
     }
     case "status.update": {
       const text3 = typeof payload.text === "string" ? payload.text.trim() : "";
@@ -45318,6 +45403,7 @@ var IDEMPOTENT_EVENTS = /* @__PURE__ */ new Set([
   "tool.generating",
   "tool.start",
   "tool.complete",
+  "tool.output_risk",
   "status.update",
   "message.reaction",
   // Keyed by child id (core/turnWork.js applySubagentEvent).
@@ -45878,7 +45964,7 @@ function createChatController(bot, deps, options = {}) {
     setChat((chat) => {
       let items = chat.items;
       if (withHistory && Array.isArray(snapshot?.messages)) {
-        items = [...historyToItems(snapshot.messages, { idPrefix: "r:" }), ...openSendsMissingFrom(items, snapshot.messages)];
+        items = carryRisks(items, [...historyToItems(snapshot.messages, { idPrefix: "r:" }), ...openSendsMissingFrom(items, snapshot.messages)]);
       }
       const running = Boolean(snapshot?.running || snapshot?.info?.running);
       const inflight = snapshot?.inflight && typeof snapshot.inflight === "object" ? snapshot.inflight : null;
@@ -52543,6 +52629,18 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
   color: transparent; background: linear-gradient(90deg, var(--color-text-tertiary) 0%, var(--color-text-tertiary) 35%, var(--color-text-primary) 50%, var(--color-text-tertiary) 65%, var(--color-text-tertiary) 100%);
   background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; animation: shimmer 1.4s linear infinite;
 }
+/* Hidden-instruction warnings (core/outputRisk.js): a small red mark on the
+   tool row, and a chip beside the fold line so it shows while rows are closed. */
+.gbo-risk-badge {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: var(--radius-full);
+  font-size: 10px; line-height: 16px; color: var(--color-danger-text); background: var(--color-danger-bg); cursor: help;
+}
+.gbo-risk-chip {
+  display: inline-flex; align-items: center; flex: none; margin-left: 4px; padding: 0 6px; height: 16px; border-radius: var(--radius-full); white-space: nowrap;
+  font-size: 11px; line-height: 16px; color: var(--color-danger-text); background: var(--color-danger-bg); cursor: help;
+}
+.gbo-work-fold { display: flex; align-items: center; min-width: 0; }
+.gbo-work-fold .gbo-work-fold-btn { min-width: 0; }
 .gbo-tools-wrap.is-in-fold { margin: 0; }
 .gbo-tools.is-open-list ul { margin-top: 2px; }
 
@@ -65015,23 +65113,37 @@ function Diff({ diff }) {
     ] }, i)) })
   ] });
 }
+function RiskBadge({ risk }) {
+  if (!risk) return null;
+  const tip = riskTooltip(risk);
+  return /* @__PURE__ */ jsx27("span", { className: "gbo-risk-badge", role: "img", "aria-label": tip, title: tip, children: "⚠" });
+}
+function RiskChip({ count }) {
+  if (!count) return null;
+  const label = riskChipLabel(count);
+  return /* @__PURE__ */ jsx27("span", { className: "gbo-risk-chip", title: "Hermes flagged tool output in this turn as possibly carrying hidden instructions. Open the rows to see which.", children: label });
+}
 function ToolRow({ tool, bot }) {
   const mark = /* @__PURE__ */ jsx27("span", { className: "gbo-tool-mark", children: tool.status === "error" ? "!" : "✓" });
   const dur = Number(tool.duration) >= 1 ? /* @__PURE__ */ jsxs25("span", { className: "gbo-tool-dur", children: [
     Math.round(tool.duration),
     "s"
   ] }) : null;
+  const risk = tool.risk ? /* @__PURE__ */ jsx27(RiskBadge, { risk: tool.risk }) : null;
+  const flagged = tool.risk ? " is-flagged" : "";
   if (!hasDetail(tool)) {
-    return /* @__PURE__ */ jsxs25("li", { className: `is-${tool.status}`, children: [
+    return /* @__PURE__ */ jsxs25("li", { className: `is-${tool.status}${flagged}`, children: [
       mark,
       /* @__PURE__ */ jsx27("span", { className: "gbo-tool-label", title: tool.summary || tool.label, children: tool.label }),
+      risk,
       dur
     ] });
   }
-  return /* @__PURE__ */ jsx27("li", { className: `is-${tool.status} has-detail`, children: /* @__PURE__ */ jsxs25("details", { className: "gbo-tool-detail", children: [
+  return /* @__PURE__ */ jsx27("li", { className: `is-${tool.status} has-detail${flagged}`, children: /* @__PURE__ */ jsxs25("details", { className: "gbo-tool-detail", children: [
     /* @__PURE__ */ jsxs25("summary", { children: [
       mark,
       /* @__PURE__ */ jsx27("span", { className: "gbo-tool-label", title: tool.summary || tool.label, children: tool.label }),
+      risk,
       dur
     ] }),
     tool.summary ? /* @__PURE__ */ jsx27("div", { className: "gbo-card-desc", children: tool.summary }) : null,
@@ -65058,7 +65170,8 @@ function ToolGroup({ item, bot }) {
     done > 0 ? /* @__PURE__ */ jsxs25("details", { className: "gbo-tools", children: [
       /* @__PURE__ */ jsxs25("summary", { children: [
         /* @__PURE__ */ jsx27(IconChevron, {}),
-        foldLabel({ done, workedMs: item.workedMs, toolSecs: secs })
+        foldLabel({ done, workedMs: item.workedMs, toolSecs: secs }),
+        /* @__PURE__ */ jsx27(RiskChip, { count: riskCount(item.tools) })
       ] }),
       /* @__PURE__ */ jsx27("ul", { children: item.tools.filter((tool) => tool.status !== "running").map((tool) => /* @__PURE__ */ jsx27(ToolRow, { tool, bot }, tool.id)) })
     ] }) : null,
@@ -65074,10 +65187,13 @@ import * as React26 from "react";
 import { jsx as jsx28, jsxs as jsxs26 } from "react/jsx-runtime";
 function WorkFoldRow({ item }) {
   const label = workFoldLabel({ steps: item.steps, workedMs: item.workedMs, running: item.running });
-  return /* @__PURE__ */ jsx28("div", { className: "gbo-work-fold", children: /* @__PURE__ */ jsxs26("button", { type: "button", className: `gbo-work-fold-btn${item.open ? " is-open" : ""}`, "aria-expanded": Boolean(item.open), onClick: () => toggleWorkFold(item.foldKey), children: [
-    /* @__PURE__ */ jsx28("span", { className: item.running ? "gbo-shimmer" : void 0, children: label }),
-    /* @__PURE__ */ jsx28(IconChevron, {})
-  ] }) });
+  return /* @__PURE__ */ jsxs26("div", { className: "gbo-work-fold", children: [
+    /* @__PURE__ */ jsxs26("button", { type: "button", className: `gbo-work-fold-btn${item.open ? " is-open" : ""}`, "aria-expanded": Boolean(item.open), onClick: () => toggleWorkFold(item.foldKey), children: [
+      /* @__PURE__ */ jsx28("span", { className: item.running ? "gbo-shimmer" : void 0, children: label }),
+      /* @__PURE__ */ jsx28(IconChevron, {})
+    ] }),
+    /* @__PURE__ */ jsx28(RiskChip, { count: Number(item.warnings) || 0 })
+  ] });
 }
 function useNow(on) {
   const [now, setNow] = React26.useState(() => Date.now());
@@ -66451,6 +66567,8 @@ var CONTRACT_EVENTS = Object.freeze([
   "tool.generating",
   "tool.start",
   "tool.complete",
+  // Hidden-instruction warnings on tool rows (core/outputRisk.js).
+  "tool.output_risk",
   "status.update",
   "message.reaction",
   "session.usage",

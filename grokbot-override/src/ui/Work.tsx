@@ -8,6 +8,7 @@ import { helperStateLabel, helperTime, workFoldLabel } from '../core/turnWork.js
 import { app, metaFor, toggleWorkFold } from './app'
 import { BotAvatar } from './Avatar'
 import { IconChevron, IconSpark } from './icons'
+import { RiskChip } from './Tools'
 import { FileCards, MediaStrip } from './Media'
 import { displayName, rowKey } from '../core/roster.js'
 
@@ -21,6 +22,7 @@ export function WorkFoldRow({ item }: { item: any }) {
         <span className={item.running ? 'gbo-shimmer' : undefined}>{label}</span>
         <IconChevron />
       </button>
+      <RiskChip count={Number(item.warnings) || 0} />
     </div>
   )
 }

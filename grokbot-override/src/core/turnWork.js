@@ -42,6 +42,7 @@
 //   reports (editedFiles), minus files a `MEDIA:` line in the turn already
 //   sends (compared as resolved absolute paths).
 
+import { riskCount } from './outputRisk.js'
 import { extractMedia, filePath, mediaKind, mediaName } from './media.js'
 import { formatWorked, startsTurn } from './workTime.js'
 
@@ -669,6 +670,7 @@ export function withTurnWork(items, { showWork = false, open = new Set(), busy =
     const key = `${keyPrefix}|${start ? turnKey(start) : 'top'}`
     const cardsFor = new Map()
     let steps = 0
+    let warnings = 0
     let workedMs
     const files = []
     for (const item of segment) {
@@ -683,6 +685,7 @@ export function withTurnWork(items, { showWork = false, open = new Set(), busy =
         for (const path of editedFiles(tool, { cwd })) if (!files.includes(path)) files.push(path)
       }
       steps += rest.length
+      warnings += riskCount(item.tools)
       cardsFor.set(item, { cards, rest })
     }
     const fold = !showWork && steps > 0
@@ -691,7 +694,7 @@ export function withTurnWork(items, { showWork = false, open = new Set(), busy =
     const foldRow = () => {
       if (!fold || foldShown) return
       foldShown = true
-      out.push({ kind: 'work-fold', id: `fold:${key}`, foldKey: key, steps, open: isOpen, running, ...(workedMs !== undefined && !running ? { workedMs } : {}) })
+      out.push({ kind: 'work-fold', id: `fold:${key}`, foldKey: key, steps, open: isOpen, running, ...(warnings ? { warnings } : {}), ...(workedMs !== undefined && !running ? { workedMs } : {}) })
       changed = true
     }
     for (const item of segment) {

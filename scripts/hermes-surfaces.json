@@ -616,6 +616,9 @@
    "tool.generating": [
     "Grokbot Override"
    ],
+   "tool.output_risk": [
+    "Grokbot Override"
+   ],
    "tool.start": [
     "Computer viewer",
     "Grokbot Override"

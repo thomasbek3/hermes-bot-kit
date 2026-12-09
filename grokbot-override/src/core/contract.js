@@ -54,6 +54,8 @@ export const CONTRACT_EVENTS = Object.freeze([
   'tool.generating',
   'tool.start',
   'tool.complete',
+  // Hidden-instruction warnings on tool rows (core/outputRisk.js).
+  'tool.output_risk',
   'status.update',
   'message.reaction',
   'session.usage',
