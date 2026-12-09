@@ -326,6 +326,16 @@ a.gbo-src-host.is-bare .gbo-src-label { font-size: var(--gbo-src-label-size, 15p
 .md .aui-md img { max-width: 100%; border-radius: 8px; }
 /* Small images and emoji inside a line of text sit on the text. */
 .md .aui-md :is(p, li) > img { display: inline-block; height: 1.15em; width: auto; vertical-align: -0.2em; border-radius: 3px; }
+/* Your markdown (batch 43 item 4a) keeps the bubble's own colours: links,
+   markers, quotes and code take the bubble's text colour, not the bot
+   bubble's greys. */
+.bubble.is-user .md .aui-md, .bubble.is-user .md .aui-md :is(a, a:hover, blockquote, strong, b, h1, h2, h3, h4) { color: inherit; }
+.bubble.is-user .md .aui-md a { text-decoration-color: currentColor; }
+.bubble.is-user .md .aui-md li::marker { color: inherit; opacity: 0.75; }
+.bubble.is-user .md .aui-md blockquote { border-left-color: currentColor; opacity: 0.85; }
+.bubble.is-user .md .aui-md :not(pre) > code { background: #FFFFFF2E; box-shadow: none; }
+.bubble.is-user .md .aui-md pre { background: #0000001F; color: inherit; max-width: 100%; }
+.bubble.is-user .md .aui-md :is(th, td) { border-bottom-color: #FFFFFF40; }
 .gbo-media { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 /* Files a bot sends (ui/Media.tsx FileCard): one card each under the
    bubble, stacked 8px apart; a white rounded card with a soft ring and

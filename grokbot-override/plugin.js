@@ -49182,6 +49182,7 @@ import * as sdk from "@hermes/plugin-sdk";
 import * as React from "react";
 var host2 = sdk.host;
 var PALETTE_AREA2 = sdk.PALETTE_AREA ?? "palette";
+var KEYBINDS_AREA2 = sdk.KEYBINDS_AREA ?? "keybinds";
 var CANONICAL_HYDRATION_TIMEOUT_MS = Number.isFinite(sdk.BOT_CHAT_SESSION_HYDRATION_TIMEOUT_MS) ? sdk.BOT_CHAT_SESSION_HYDRATION_TIMEOUT_MS : 6e4;
 function queryClient2() {
   return sdk.queryClient ?? null;
@@ -52425,6 +52426,16 @@ a.gbo-src-host.is-bare .gbo-src-label { font-size: var(--gbo-src-label-size, 15p
 .md .aui-md img { max-width: 100%; border-radius: 8px; }
 /* Small images and emoji inside a line of text sit on the text. */
 .md .aui-md :is(p, li) > img { display: inline-block; height: 1.15em; width: auto; vertical-align: -0.2em; border-radius: 3px; }
+/* Your markdown (batch 43 item 4a) keeps the bubble's own colours: links,
+   markers, quotes and code take the bubble's text colour, not the bot
+   bubble's greys. */
+.bubble.is-user .md .aui-md, .bubble.is-user .md .aui-md :is(a, a:hover, blockquote, strong, b, h1, h2, h3, h4) { color: inherit; }
+.bubble.is-user .md .aui-md a { text-decoration-color: currentColor; }
+.bubble.is-user .md .aui-md li::marker { color: inherit; opacity: 0.75; }
+.bubble.is-user .md .aui-md blockquote { border-left-color: currentColor; opacity: 0.85; }
+.bubble.is-user .md .aui-md :not(pre) > code { background: #FFFFFF2E; box-shadow: none; }
+.bubble.is-user .md .aui-md pre { background: #0000001F; color: inherit; max-width: 100%; }
+.bubble.is-user .md .aui-md :is(th, td) { border-bottom-color: #FFFFFF40; }
 .gbo-media { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 /* Files a bot sends (ui/Media.tsx FileCard): one card each under the
    bubble, stacked 8px apart; a white rounded card with a soft ring and
@@ -65265,6 +65276,33 @@ function TurnFiles({ item, bot }) {
   ] });
 }
 
+// src/core/userMarkdown.js
+var MARKDOWN_HINT = /[*_`~>#|[\]]|https?:\/\/|^\s*(?:[-+]|\d+[.)])\s/m;
+var FENCE = /^\s*(`{3,}|~{3,})/;
+function looksLikeMarkdown(text3) {
+  return MARKDOWN_HINT.test(String(text3 || ""));
+}
+function keepLineBreaks(text3) {
+  const lines = String(text3 || "").replace(/\r\n?/g, "\n").split("\n");
+  let fence = "";
+  const out = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const mark = FENCE.exec(line);
+    if (mark) {
+      if (!fence) fence = mark[1][0];
+      else if (mark[1][0] === fence) fence = "";
+      out.push(line);
+      continue;
+    }
+    const next = lines[i + 1];
+    const last = i === lines.length - 1;
+    if (fence || last || !line.trim() || next === void 0 || !next.trim() || FENCE.test(next)) out.push(line);
+    else out.push(`${line.replace(/\s+$/, "")}  `);
+  }
+  return out.join("\n");
+}
+
 // src/ui/Chat.tsx
 import { Fragment as Fragment15, jsx as jsx29, jsxs as jsxs27 } from "react/jsx-runtime";
 function Thinking({ text: text3 }) {
@@ -65469,7 +65507,7 @@ function Item({
       return /* @__PURE__ */ jsxs27("div", { className: "gbo-msg is-user", ...{ [ANCHOR_ATTR]: String(item.renderKey ?? item.id) }, children: [
         item.attachments?.length ? /* @__PURE__ */ jsx29("div", { className: "gbo-attach-chips", children: item.attachments.map((a2, i) => /* @__PURE__ */ jsx29("span", { className: "gbo-chip", children: a2.name || a2.kind }, i)) }) : null,
         item.text ? /* @__PURE__ */ jsxs27("div", { className: "bubble-wrap is-right", children: [
-          /* @__PURE__ */ jsx29("div", { className: `bubble is-user${pos}`, children: /* @__PURE__ */ jsx29("div", { className: "bubble__plain", children: item.text }) }),
+          /* @__PURE__ */ jsx29("div", { className: `bubble is-user${pos}`, children: /* @__PURE__ */ jsx29(UserText, { text: item.text }) }),
           item.at ? /* @__PURE__ */ jsx29("span", { className: "bubble__time", children: clock(item.at) }) : null
         ] }) : null,
         /* @__PURE__ */ jsx29(Reactions, { item, onReact: react }),
@@ -65546,6 +65584,11 @@ function useNewLine(key, items, ready, ref) {
     };
   }, [note]);
   return { id: line.markers[key] ?? null, note };
+}
+function UserText({ text: text3 }) {
+  const source = React27.useMemo(() => looksLikeMarkdown(text3) ? keepLineBreaks(text3) : null, [text3]);
+  if (source === null) return /* @__PURE__ */ jsx29("div", { className: "bubble__plain", children: text3 });
+  return /* @__PURE__ */ jsx29("div", { className: "md gbo-user-md", children: /* @__PURE__ */ jsx29(Markdown, { text: source }) });
 }
 function NewLine() {
   return /* @__PURE__ */ jsx29("div", { className: "gbo-new-line", role: "separator", "aria-label": "New messages", children: /* @__PURE__ */ jsx29("span", { children: "NEW" }) });
@@ -66855,6 +66898,22 @@ function withContractReport(ctx) {
   };
   return { ...ctx, files: wrapped };
 }
+function overrideShortcuts() {
+  const withBot = (run) => () => {
+    const bot = findBot(app.selectedKey.get());
+    if (bot) run(bot);
+  };
+  return [
+    { id: "toggle", label: "Grokbot Override: toggle", category: "view", run: () => setEnabled(!app.enabled.get()) },
+    { id: "show-work", label: "Grokbot Override: show work rows", category: "view", run: () => setShowWork(!app.showWork.get()) },
+    { id: "back", label: "Grokbot Override: back to the override roster", category: "navigation", run: () => backToOverride() },
+    { id: "open-stock", label: "Grokbot Override: open Hermes Bot Mode for this bot", category: "navigation", run: () => void openInBotMode(void 0) },
+    { id: "new-bot", label: "Grokbot Override: new bot", category: "session", run: () => openDialog({ kind: "create" }) },
+    { id: "edit-bot", label: "Grokbot Override: edit this bot’s profile", category: "session", run: withBot((bot) => openDialog({ kind: "edit", bot })) },
+    { id: "new-job", label: "Grokbot Override: new scheduled job for this bot", category: "session", run: withBot((bot) => openDialog({ kind: "cron-edit", bot, job: null })) },
+    { id: "screen", label: "Grokbot Override: open this bot’s computer", category: "view", run: withBot((bot) => openBotScreen(bot)) }
+  ];
+}
 var index_default = {
   id: PLUGIN_ID,
   name: "Grokbot Override",
@@ -66963,6 +67022,14 @@ var index_default = {
         order: 90,
         render: () => /* @__PURE__ */ jsx34(OverrideBoundary, { area: "usage", compact: true, children: /* @__PURE__ */ jsx34(UsageStatusChip, {}) })
       },
+      // Hermes's shortcuts panel (⌘/): the override's own actions, listed
+      // under Hermes's categories and unbound by default (no clash with a
+      // built-in chord); bind any of them there (batch 43 item 4b).
+      ...overrideShortcuts().map((shortcut) => ({
+        id: `kb-${shortcut.id}`,
+        area: KEYBINDS_AREA2,
+        data: { id: `${PLUGIN_ID}.${shortcut.id}`, category: shortcut.category, defaults: [], label: shortcut.label, run: shortcut.run }
+      })),
       {
         id: "palette-self-check",
         area: PALETTE_AREA2,

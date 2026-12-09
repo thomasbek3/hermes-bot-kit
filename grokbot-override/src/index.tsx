@@ -12,7 +12,7 @@ import { createBot, trackChatSlot } from './ui/rosterActions'
 import { openDialog, roster2 } from './ui/rosterStores'
 import { openBotScreen, screenStore } from './ui/Screen'
 import { contractNotice, createEventLog, probeContract } from './core/contract.js'
-import { desktopBridge, host, PALETTE_AREA, queryClient, sdk } from './ui/sdk'
+import { desktopBridge, host, KEYBINDS_AREA, PALETTE_AREA, queryClient, sdk } from './ui/sdk'
 import { UsageStatusChip } from './ui/UsageMeter'
 import { createBotChat, wireParity } from './ui/wiring'
 
@@ -108,6 +108,25 @@ function withContractReport(ctx: any) {
     return files.writeText(scope, name, text, ...rest)
   }
   return { ...ctx, files: wrapped }
+}
+
+/** The override's actions for Hermes's shortcuts panel (KeybindContribution:
+ *  id, category, defaults, label, run). The same doors as the palette's. */
+function overrideShortcuts(): { id: string; label: string; category: 'navigation' | 'session' | 'view'; run: () => void }[] {
+  const withBot = (run: (bot: any) => void) => () => {
+    const bot = findBot(app.selectedKey.get())
+    if (bot) run(bot)
+  }
+  return [
+    { id: 'toggle', label: 'Grokbot Override: toggle', category: 'view', run: () => setEnabled(!app.enabled.get()) },
+    { id: 'show-work', label: 'Grokbot Override: show work rows', category: 'view', run: () => setShowWork(!app.showWork.get()) },
+    { id: 'back', label: 'Grokbot Override: back to the override roster', category: 'navigation', run: () => backToOverride() },
+    { id: 'open-stock', label: 'Grokbot Override: open Hermes Bot Mode for this bot', category: 'navigation', run: () => void openInBotMode(undefined) },
+    { id: 'new-bot', label: 'Grokbot Override: new bot', category: 'session', run: () => openDialog({ kind: 'create' }) },
+    { id: 'edit-bot', label: 'Grokbot Override: edit this bot’s profile', category: 'session', run: withBot(bot => openDialog({ kind: 'edit', bot })) },
+    { id: 'new-job', label: 'Grokbot Override: new scheduled job for this bot', category: 'session', run: withBot(bot => openDialog({ kind: 'cron-edit', bot, job: null })) },
+    { id: 'screen', label: 'Grokbot Override: open this bot’s computer', category: 'view', run: withBot(bot => openBotScreen(bot)) }
+  ]
 }
 
 export default {
@@ -244,6 +263,14 @@ export default {
           </OverrideBoundary>
         )
       },
+      // Hermes's shortcuts panel (⌘/): the override's own actions, listed
+      // under Hermes's categories and unbound by default (no clash with a
+      // built-in chord); bind any of them there (batch 43 item 4b).
+      ...overrideShortcuts().map(shortcut => ({
+        id: `kb-${shortcut.id}`,
+        area: KEYBINDS_AREA,
+        data: { id: `${PLUGIN_ID}.${shortcut.id}`, category: shortcut.category, defaults: [], label: shortcut.label, run: shortcut.run }
+      })),
       {
         id: 'palette-self-check',
         area: PALETTE_AREA,

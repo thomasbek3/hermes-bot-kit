@@ -39,6 +39,8 @@ import { SettledChoiceCard, WaitingCard } from './Prompts'
 import { ToolGroup } from './Tools'
 import { HelperCard, TurnFiles, WorkFoldRow } from './Work'
 import { useStore } from './store'
+import { Markdown } from './sdk'
+import { keepLineBreaks, looksLikeMarkdown } from '../core/userMarkdown.js'
 
 function Thinking({ text }: { text: string }) {
   return (
@@ -414,7 +416,7 @@ function Item({
           {item.text ? (
             <div className="bubble-wrap is-right">
               <div className={`bubble is-user${pos}`}>
-                <div className="bubble__plain">{item.text}</div>
+                <UserText text={item.text} />
               </div>
               {item.at ? <span className="bubble__time">{clock(item.at)}</span> : null}
             </div>
@@ -518,6 +520,19 @@ function useNewLine(key: string, items: any[], ready: boolean, ref: React.RefObj
     }
   }, [note])
   return { id: line.markers[key] ?? null, note }
+}
+
+/** Your bubble's text (batch 43 item 4a): Markdown through the same
+ *  owner-safe renderer as bot replies, typed line breaks kept; plain text
+ *  when there is nothing to draw (core/userMarkdown.js). */
+function UserText({ text }: { text: string }) {
+  const source = React.useMemo(() => (looksLikeMarkdown(text) ? keepLineBreaks(text) : null), [text])
+  if (source === null) return <div className="bubble__plain">{text}</div>
+  return (
+    <div className="md gbo-user-md">
+      <Markdown text={source} />
+    </div>
+  )
 }
 
 /** The red NEW rule above the first unread bot message. */
