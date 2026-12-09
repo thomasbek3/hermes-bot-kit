@@ -65,7 +65,15 @@ export const CONTRACT_EVENTS = Object.freeze([
   'display.lease',
   'display.status',
   'display.install.log',
-  'display.install.done'
+  'display.install.done',
+  // Delegated children (tui_gateway/contracts/events.py SubagentEventPayload):
+  // the helper cards (core/turnWork.js).
+  'subagent.spawn_requested',
+  'subagent.start',
+  'subagent.progress',
+  'subagent.thinking',
+  'subagent.tool',
+  'subagent.complete'
 ])
 
 /** Event-name prefixes the override acts on as a family (rooms.js re-reads a

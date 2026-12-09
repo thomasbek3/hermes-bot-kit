@@ -155,6 +155,9 @@ export const app = {
   // Thought and tool rows in the Bot Chat (core/workRows.js): hidden unless
   // the override's "show work rows" setting is on.
   showWork: createStore<boolean>(false),
+  // "Worked for" rows the reader opened (core/turnWork.js fold keys: chat +
+  // turn). Session-only; a re-read of the same turn keeps its key.
+  openFolds: createStore<Set<string>>(new Set()),
   // Bots pinned to the top of the sidebar (core/pins.js): route keys in pin
   // order, kept in the override's own plugin storage.
   pinnedBots: createStore<string[]>([]),
@@ -2061,6 +2064,18 @@ function startShowWork() {
   )
   app.showWork.set(value)
   if (write) storageSet(SHOW_WORK_KEY, value)
+}
+
+/** Open or close one turn's "Worked for" row (core/turnWork.js). */
+export function toggleWorkFold(key: string) {
+  app.openFolds.set(current => {
+    const next = new Set(current)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    // Bounded: the oldest opened rows close first.
+    while (next.size > 200) next.delete(next.values().next().value as string)
+    return next
+  })
 }
 
 /** The palette's "show work rows": Thought and tool rows in the chat. */

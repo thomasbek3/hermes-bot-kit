@@ -206,7 +206,14 @@ const IDEMPOTENT_EVENTS = new Set([
   'tool.start',
   'tool.complete',
   'status.update',
-  'message.reaction'
+  'message.reaction',
+  // Keyed by child id (core/turnWork.js applySubagentEvent).
+  'subagent.spawn_requested',
+  'subagent.start',
+  'subagent.progress',
+  'subagent.thinking',
+  'subagent.tool',
+  'subagent.complete'
 ])
 const TURN_EVENTS = new Set(['message.start', 'message.complete', 'error'])
 const TEXT_EVENTS = new Set(['message.delta', 'message.interim', 'reasoning.delta', 'thinking.delta', 'reasoning.available'])
@@ -2847,6 +2854,21 @@ export function createChatController(bot, deps, options = {}) {
     }
   }
 
+  /** Stop one delegated child (a helper card's Stop): Hermes's
+   *  `subagent.interrupt` (tui_gateway/methods_subagents.py), scoped to this
+   *  chat's runtime. True when Hermes found the child. Its `subagent.complete`
+   *  frame then settles the card. */
+  async function stopHelper(subagentId) {
+    const id = String(subagentId || '')
+    if (!state.runtimeId || !id) return false
+    try {
+      const result = await deps.requestForBot(bot, 'subagent.interrupt', { session_id: state.runtimeId, subagent_id: id })
+      return Boolean(result?.found)
+    } catch {
+      return false
+    }
+  }
+
   // ── lifetime ─────────────────────────────────────────────────────────────
 
   const stillNeeded = () => sendsInFlight > 0 || state.chat.busy
@@ -2964,6 +2986,7 @@ export function createChatController(bot, deps, options = {}) {
     dropFailed,
     discardStaged: guard(discardStaged, nothing),
     interrupt: guard(interrupt, nothing),
+    stopHelper: guard(stopHelper, nothing),
     respondApproval: guard(respondApproval, nothing),
     editMessage: guard(editMessage, notSent),
     regenerate: guard(regenerate, notSent),

@@ -89,6 +89,30 @@ export function ToolGroup({ item, bot }: { item: any; bot: any }) {
   const running = item.tools.filter((tool: any) => tool.status === 'running')
   const done = item.tools.length - running.length
   const secs = item.tools.reduce((sum: number, tool: any) => sum + (Number(tool.duration) || 0), 0)
+  if (item.inFold) {
+    // Inside an open "Worked for" row (core/turnWork.js): the rows themselves,
+    // no second fold line of their own.
+    return (
+      <div className="gbo-tools-wrap is-in-fold">
+        {done > 0 ? (
+          <div className="gbo-tools is-open-list">
+            <ul>
+              {item.tools
+                .filter((tool: any) => tool.status !== 'running')
+                .map((tool: any) => (
+                  <ToolRow key={tool.id} tool={tool} bot={bot} />
+                ))}
+            </ul>
+          </div>
+        ) : null}
+        {running.map((tool: any) => (
+          <div key={tool.id} className="gbo-activity">
+            <span className="gbo-shimmer">{tool.label}…</span>
+          </div>
+        ))}
+      </div>
+    )
+  }
   return (
     <div className="gbo-tools-wrap">
       {done > 0 ? (

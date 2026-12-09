@@ -501,6 +501,56 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
 }
 .activity-line__mark .gbo-avatar { width: 20px; height: 20px; }
 
+/* A turn's "Worked for" row (core/turnWork.js): one quiet line, the tool
+   rows open right below it; .is-in-fold groups draw only their list. */
+.gbo-work-fold { margin: -4px 0 0; }
+.gbo-work-fold-btn {
+  display: inline-flex; align-items: center; gap: 4px; max-width: calc(100% - 4px); padding: 2px 8px; margin-left: 4px; border: 0; border-radius: var(--radius-full);
+  background: none; font: inherit; font-size: 12px; line-height: 16px; letter-spacing: 0.12px; color: var(--color-text-tertiary); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.gbo-work-fold-btn:hover { background: var(--color-bg-hover); color: var(--color-text-secondary); }
+.gbo-work-fold-btn svg { width: 10px; height: 10px; opacity: 0.66; transform: rotate(90deg); transition: transform 160ms var(--ease-out); }
+.gbo-work-fold-btn.is-open svg { transform: rotate(-90deg); }
+.gbo-work-fold .gbo-shimmer, .gbo-helper .gbo-shimmer {
+  color: transparent; background: linear-gradient(90deg, var(--color-text-tertiary) 0%, var(--color-text-tertiary) 35%, var(--color-text-primary) 50%, var(--color-text-tertiary) 65%, var(--color-text-tertiary) 100%);
+  background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; animation: shimmer 1.4s linear infinite;
+}
+.gbo-tools-wrap.is-in-fold { margin: 0; }
+.gbo-tools.is-open-list ul { margin-top: 2px; }
+
+/* Helper cards: a delegated child or a message to another bot. Compact, in
+   the card idiom; the status dot is the only colour. */
+.gbo-helper {
+  max-width: min(100%, 520px); padding: 8px 10px; border-radius: 12px; background: var(--color-bg-subtle);
+  box-shadow: var(--color-border-tertiary) 0 0 0 0.5px inset; display: flex; flex-direction: column; gap: 6px; min-width: 0;
+}
+.gbo-helper-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gbo-helper-avatar { flex: none; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; color: var(--color-text-secondary); }
+.gbo-helper-avatar > svg { width: 16px; height: 16px; }
+.gbo-helper-avatar .gbo-avatar { width: 24px; height: 24px; }
+.gbo-helper-titles { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.gbo-helper-name { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--color-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gbo-helper-task { font-size: 12px; line-height: 16px; color: var(--color-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gbo-helper-status { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: var(--color-text-tertiary); }
+.gbo-helper-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-text-tertiary); }
+.gbo-helper.is-working .gbo-helper-dot { background: var(--color-warn); }
+.gbo-helper.is-done .gbo-helper-dot { background: var(--color-success); }
+.gbo-helper.is-failed .gbo-helper-dot { background: var(--color-danger); }
+.gbo-helper-time { font-variant-numeric: tabular-nums; }
+.gbo-helper-stop { flex: none; height: 24px; padding: 0 10px; font-size: 12px; }
+.gbo-helper-detail > summary {
+  list-style: none; display: inline-flex; align-items: center; gap: 4px; padding: 0 2px; font-size: 12px; line-height: 16px; color: var(--color-text-tertiary); cursor: pointer; user-select: none;
+}
+.gbo-helper-detail > summary::-webkit-details-marker { display: none; }
+.gbo-helper-detail > summary:hover { color: var(--color-text-secondary); }
+.gbo-helper-detail > summary svg { order: 1; width: 10px; height: 10px; opacity: 0.66; transform: rotate(90deg); transition: transform 160ms var(--ease-out); }
+.gbo-helper-detail[open] > summary svg { transform: rotate(-90deg); }
+.gbo-helper-answer {
+  margin: 6px 0 2px; padding: 0 0 0 10px; border-left: 1px solid var(--color-border-tertiary); max-height: 240px; overflow: auto;
+  font-size: 13px; line-height: 19px; color: var(--color-text-secondary); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.gbo-turn-files .gbo-files { margin-top: 0; }
+
 /* Approval card (the reference's card) and the override's other cards
    (questions, group chats) in its question-card idiom. */
 .card__body code {

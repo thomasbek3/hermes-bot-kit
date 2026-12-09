@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Grokbot Override: Rakazo-style turn work.** A turn that used tools shows one collapsed
+  **Worked for 2m 14s · 6 steps** row instead of hiding its work; tapping it shows that turn's
+  thinking, tool rows and background lines, and it stays open when the turn is re-read. No row
+  for a turn without tool steps; **show work rows** still shows everything. Delegated work is a
+  **Helper** card per child task (goal, Working / Done / Failed with time, **Stop** through
+  Hermes's `subagent.interrupt`, the answer behind a fold), from Hermes's `subagent.*` frames
+  live and the `delegate_task` result after a reload; a bot-to-bot message is a
+  **Message to <bot>** card. Files a turn wrote or patched show as file cards after its reply,
+  without the ones a `MEDIA:` line already sends. `src/core/turnWork.js`, `src/ui/Work.tsx`;
+  tests `grokbot-override/test/turn-work.test.mjs`.
+
 - **texting-style v2: structure when it helps.** Quick back-and-forth still reads like
   texting (1-2 short sentences, mirrored length, no preamble). An answer with 3 or more
   parts now opens with a one-line answer, then short **bold labels** and bullets, with

@@ -13,8 +13,12 @@ Hermes Bot Mode opens, so history is shared both ways.
 The look follows Hermes's light and dark themes. Each bot wears a simple shape (blob, cloud, clover, flower,
 heart, hexagon, house, sparkle, square, star, teardrop or pebble) in its own colour, chosen from its exact
 route key; a bot with a photo shows the photo. Your bubbles, the send button and switches take the open
-bot's colour; the bot's bubbles are one flat grey. Thinking and tool rows, and "Background task finished" lines, are hidden in the chat until the
-palette's **Grokbot Override: show work rows** turns them on (the same command hides them again; a background line never prints the command's path, which is in its tooltip). A thin red **NEW** line marks the first bot message you have not
+bot's colour; the bot's bubbles are one flat grey. A turn that used tools shows one quiet row, **Worked for 2m 14s · 6 steps**;
+tap it to see that turn's thinking, tool rows and "Background task finished" lines (it stays open while you read). The
+palette's **Grokbot Override: show work rows** shows every row expanded (the same command folds them again; a background line never prints the command's path, which is in its tooltip). Work the bot hands off is a
+small card that is never folded: a **Helper** card per delegated task (its goal, Working / Done / Failed with the time,
+**Stop** while it runs, the answer behind a fold) and a **Message to <bot>** card with that bot's avatar when it
+messages another bot. Files the bot wrote or patched in a turn show as file cards after its reply. A thin red **NEW** line marks the first bot message you have not
 seen when you open a chat. The sidebar footer shows your initials and name (this computer's account name, the only
 one Hermes gives plugins; "You" without it) and a round button that opens Hermes Settings. The transcript stays put
 while you scroll past live cards, and message actions float beside the message on hover. At the bottom it stays at the

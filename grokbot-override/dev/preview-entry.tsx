@@ -22,6 +22,7 @@ import { slack } from '../src/ui/slackActions'
 import { SlackConnect } from '../src/ui/SlackConnect'
 import { BotScreen, screenStore, screenThumbKey, screenThumbs } from '../src/ui/Screen'
 import { ProfilePanel } from '../src/ui/Profile'
+import { HelperCard, TurnFiles, WorkFoldRow } from '../src/ui/Work'
 import { deflateSync } from 'node:zlib'
 const avatarShapeForKey = (key: string) => avatarShapeFor(key).name
 
@@ -283,6 +284,26 @@ export * as newMarkerApi from '../src/core/newMarker.js'
 export * as personApi from '../src/core/person.js'
 export function renderElement(component: any, props: any) {
   return renderToStaticMarkup(React.createElement(component, props))
+}
+
+/** The turn-work blocks (core/turnWork.js) as the chat draws them. */
+export function renderItems(items: any[]) {
+  const bot = ROSTER[0]
+  const controller = { stopHelper: async () => true }
+  app.roster.set({ rows: ROSTER, sources: [], origin: 'stock', error: null, updatedAt: Date.now(), localMeta: {} })
+  return renderToStaticMarkup(
+    <>
+      {items.map(item =>
+        item.kind === 'work-fold' ? (
+          <WorkFoldRow key={item.id} item={item} />
+        ) : item.kind === 'helper' ? (
+          <HelperCard key={item.id} item={item} bot={bot} controller={controller} />
+        ) : (
+          <TurnFiles key={item.id} item={item} bot={bot} />
+        )
+      )}
+    </>
+  )
 }
 
 // Test seams (roster-side parity): actions and their stores, on the fake SDK.

@@ -586,6 +586,27 @@
    "status.update": [
     "Grokbot Override"
    ],
+   "subagent.complete": [
+    "Grokbot Override"
+   ],
+   "subagent.interrupt": [
+    "Grokbot Override"
+   ],
+   "subagent.progress": [
+    "Grokbot Override"
+   ],
+   "subagent.spawn_requested": [
+    "Grokbot Override"
+   ],
+   "subagent.start": [
+    "Grokbot Override"
+   ],
+   "subagent.thinking": [
+    "Grokbot Override"
+   ],
+   "subagent.tool": [
+    "Grokbot Override"
+   ],
    "thinking.delta": [
     "Grokbot Override"
    ],
