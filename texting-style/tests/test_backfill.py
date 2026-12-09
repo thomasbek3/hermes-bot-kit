@@ -99,7 +99,7 @@ class BackfillTests(unittest.TestCase):
         ):
             result = self.backfill(session_id="s1")
         self.assertIsInstance(result, dict)
-        self.assertIn("## Texting register", result["context"])
+        self.assertIn("## Texting register (v2)", result["context"])
 
     def test_failure_is_negatively_cached_for_the_retry_window(self):
         calls = []

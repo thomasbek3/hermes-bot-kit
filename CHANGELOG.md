@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **texting-style v2: structure when it helps.** Quick back-and-forth still reads like
+  texting (1-2 short sentences, mirrored length, no preamble). An answer with 3 or more
+  parts now opens with a one-line answer, then short **bold labels** and bullets, with
+  inline `code` for names, commands and paths; no `#` headings in chat. The heading is now
+  `## Texting register (v2)`: Bot Chats whose frozen prompt still holds the old rules get v2
+  injected each turn, marked as replacing them. `texting-style/__init__.py`; tests
+  `texting-style/tests/test_doctrine_v2.py`.
+
 - **Hermes v1.0.0 support.** Checked against Hermes v1.0.0 (`2e0157dd`): every surface the
   desktop plugins use is present and no plugin changes were needed. remote-cua's version gate
   (`compat.SUPPORTED_HERMES`, `plugin.yaml` `requires_hermes`) refused v1.0.0; it now
