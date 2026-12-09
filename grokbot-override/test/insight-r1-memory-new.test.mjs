@@ -4,6 +4,7 @@
 // loaded. Runs the real section in jsdom (dev bundle, fake SDK).
 
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { existsSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
 import test from 'node:test'
@@ -26,6 +27,8 @@ const entry = (fingerprint, text) => ({
   node: { id: `memory:memory:0:${fingerprint}`, label: text, kind: 'memory', memorySource: 'memory' },
   card: { source: 'memory', title: text, body: text, fingerprint }
 })
+/** Hermes's own digest (agent/learning_graph.py memory_fingerprint). */
+const hermesFingerprint = text => createHash('sha256').update(text.trim()).digest('hex').slice(0, 12)
 const graphOf = list => ({ nodes: list.map(e => e.node), memory: list.map(e => e.card) })
 
 async function setup(t) {
@@ -99,7 +102,7 @@ test('open, a new entry appears, reopen → it is NEW; a reload while open marks
   window.hermesDesktop.api = async request => {
     if (request.path === '/api/memory') return { active: '' }
     if (request.method === 'PUT') {
-      list = list.map(item => (item.card.fingerprint === 'aaaaaaaaaaaa' ? entry('eeeeeeeeeeee', 'Deploys go out on Thursdays') : item))
+      list = list.map(item => (item.card.fingerprint === 'aaaaaaaaaaaa' ? entry(hermesFingerprint('Deploys go out on Thursdays'), 'Deploys go out on Thursdays') : item))
       return { ok: true }
     }
     return graphOf(list)

@@ -8,7 +8,7 @@ import { restDetail, restErrorKind } from '../core/insight.js'
 import { listTriggersRequest, createTriggerRequest, deleteTriggerRequest, toggleTriggerRequest, triggerExistsMessage, triggerNameTaken, triggersFrom, turnOnWebhooksRequest } from '../core/triggers.js'
 import { rowKey } from '../core/roster.js'
 import { APPLIES_NOTE, applyChange, LIST_CHANGED, permissionsFrom, previewArgv, previewLine, readConfigRequest, sameList, writeAllowRequest, writeDenyRequest } from '../core/permissions.js'
-import { cleanSeenStore, deleteNodeRequest, editNodeRequest, learningGraphRequest, memoryFrom, memoryStatusRequest, nodeDetailRequest } from '../core/memory.js'
+import { cleanSeenStore, deleteNodeRequest, editNodeRequest, learningGraphRequest, memoryFingerprint, memoryFrom, memoryStatusRequest, nodeDetailRequest } from '../core/memory.js'
 import { pluginStorage } from './app'
 import { botRest, botScope, request } from './rosterActions'
 import { createStore } from './store'
@@ -204,19 +204,22 @@ export async function memoryNodeText(bot: any, id: string): Promise<string> {
 }
 
 /** Rewrite one entry (Hermes's memory lock; refused if it changed meanwhile).
- *  The edited entry is not NEW to you: its new fingerprint joins the record. */
+ *  Only the edited entry is not NEW to you: its resulting fingerprint (what
+ *  Hermes will digest for the saved text) joins the record. Anything else the
+ *  same reload brings keeps its NEW mark (review round 2). */
 export async function editMemoryEntry(bot: any, id: string, content: string, { onWritten }: { onWritten?: () => void } = {}) {
-  const before = new Set(((insight.get()[sectionKey('memory', bot)]?.data?.entries || []) as any[]).map(e => e.fingerprint))
   await rest(editNodeRequest(scopeFor(bot), id, content))
   // The write landed: the caller closes its draft before the reload shows
   // the new list (so the edited row never flashes as "changed or removed").
   onWritten?.()
+  const edited = await memoryFingerprint(content)
   // Recorded before the new list is shown, so the open section's reload
   // never marks the user's own edit NEW.
   await loadMemory(bot, data => {
-    const after: any[] = data?.entries || []
-    const seen = memorySeen(bot) || []
-    setMemorySeen(bot, [...seen, ...after.map(e => e.fingerprint).filter(f => !before.has(f))])
+    const seen = memorySeen(bot)
+    if (!edited || seen === null) return
+    if (!((data?.entries || []) as any[]).some(e => e.fingerprint === edited)) return
+    if (!seen.includes(edited)) setMemorySeen(bot, [...seen, edited])
   })
 }
 

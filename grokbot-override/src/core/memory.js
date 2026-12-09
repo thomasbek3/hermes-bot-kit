@@ -48,6 +48,20 @@ export function fingerprintOf(id) {
   return parts.length >= 4 && parts[0] === 'memory' ? parts[parts.length - 1] : ''
 }
 
+/** Hermes's fingerprint of an entry's text: sha256(entry.strip())[:12]
+ *  (agent/learning_graph.py memory_fingerprint). '' where WebCrypto is
+ *  missing. */
+export async function memoryFingerprint(text) {
+  try {
+    const subtle = globalThis.crypto?.subtle
+    if (!subtle) return ''
+    const digest = await subtle.digest('SHA-256', new TextEncoder().encode(String(text ?? '').trim()))
+    return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 12)
+  } catch {
+    return ''
+  }
+}
+
 /** Plain sentences: markdown marks and runs of whitespace dropped. */
 export function plainText(text) {
   return String(text || '')

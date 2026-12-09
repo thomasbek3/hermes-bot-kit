@@ -5,6 +5,7 @@
 // learned skills with View / Archive, and an external provider named.
 
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { existsSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
 import test from 'node:test'
@@ -27,6 +28,8 @@ import { BOT } from './harness.mjs'
 
 const ready = existsSync(new URL('../node_modules/esbuild', import.meta.url)) && existsSync(new URL('../node_modules/react-dom', import.meta.url))
 const skip = !ready && 'dev dependencies not installed'
+/** Hermes's digest of the edited text (agent/learning_graph.py memory_fingerprint). */
+const EDITED = createHash('sha256').update('Deploys go out on Thursdays').digest('hex').slice(0, 12)
 const SCOPE = { connectionId: 'home-server', profile: 'scholar' }
 
 // The shape agent/learning_graph.py build_learning_graph returns.
@@ -103,7 +106,7 @@ test('actions: load, edit (the edited entry is not NEW to you) and forget, all o
         if (request.path === '/api/memory') return { active: '', providers: [] }
         if (request.path.startsWith('/api/learning/node?')) return { ok: true, kind: 'memory', label: 'x', content: 'Deploys go out on Fridays' }
         if (request.method === 'PUT') {
-          graph = { ...GRAPH, nodes: GRAPH.nodes.map(n => (n.id.startsWith('memory:memory') ? { ...n, id: 'memory:memory:0:dddddddddddd' } : n)), memory: GRAPH.memory.map(c => (c.source === 'memory' ? { ...c, body: 'Deploys go out on Thursdays', fingerprint: 'dddddddddddd' } : c)) }
+          graph = { ...GRAPH, nodes: GRAPH.nodes.map(n => (n.id.startsWith('memory:memory') ? { ...n, id: `memory:memory:0:${EDITED}` } : n)), memory: GRAPH.memory.map(c => (c.source === 'memory' ? { ...c, body: 'Deploys go out on Thursdays', fingerprint: EDITED } : c)) }
           return { ok: true, message: 'edited' }
         }
         if (request.method === 'DELETE') return { ok: true, message: 'removed' }
@@ -115,7 +118,7 @@ test('actions: load, edit (the edited entry is not NEW to you) and forget, all o
   m.insightApi.setMemorySeen(BOT, ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'])
   assert.equal(await m.insightApi.memoryNodeText(BOT, 'memory:memory:0:aaaaaaaaaaaa'), 'Deploys go out on Fridays')
   await m.insightApi.editMemoryEntry(BOT, 'memory:memory:0:aaaaaaaaaaaa', 'Deploys go out on Thursdays')
-  assert.ok(m.insightApi.memorySeen(BOT).includes('dddddddddddd'), 'your own edit is not NEW to you')
+  assert.ok(m.insightApi.memorySeen(BOT).includes(EDITED), 'your own edit is not NEW to you')
   await m.insightApi.deleteMemoryNode(BOT, 'memory:profile:0:bbbbbbbbbbbb')
   assert.ok(calls.every(c => c.connectionId === 'home-server' && c.profile === 'scholar'))
   assert.deepEqual(calls.filter(c => c.method).map(c => `${c.method} ${c.path}`), ['PUT /api/learning/node', 'DELETE /api/learning/node'])

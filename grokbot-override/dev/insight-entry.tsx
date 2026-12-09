@@ -29,3 +29,4 @@ export function renderSection(section: string, bot: any, state: any, { open = tr
 export { app } from '../src/ui/app'
 export { setSectionOpen, TriggersSection, PermissionsSection, MemorySection }
 export { draftOwnerKey, draftTexts } from '../src/core/drafts.js'
+export * as memoryApi from '../src/core/memory.js'

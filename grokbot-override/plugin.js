@@ -64986,6 +64986,16 @@ function fingerprintOf(id) {
   const parts = String(id || "").split(":");
   return parts.length >= 4 && parts[0] === "memory" ? parts[parts.length - 1] : "";
 }
+async function memoryFingerprint(text3) {
+  try {
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle) return "";
+    const digest = await subtle.digest("SHA-256", new TextEncoder().encode(String(text3 ?? "").trim()));
+    return [...new Uint8Array(digest)].map((b2) => b2.toString(16).padStart(2, "0")).join("").slice(0, 12);
+  } catch {
+    return "";
+  }
+}
 function plainText(text3) {
   return String(text3 || "").replace(/^#+\s*/gm, "").replace(/(\*\*|__|`)/g, "").replace(/^\s*[-*]\s+/gm, "").replace(/\s+/g, " ").trim();
 }
@@ -65165,13 +65175,14 @@ async function memoryNodeText(bot, id) {
   return String(answer?.content ?? "");
 }
 async function editMemoryEntry(bot, id, content, { onWritten } = {}) {
-  const before = new Set((insight.get()[sectionKey("memory", bot)]?.data?.entries || []).map((e2) => e2.fingerprint));
   await rest(editNodeRequest(scopeFor(bot), id, content));
   onWritten?.();
+  const edited = await memoryFingerprint(content);
   await loadMemory(bot, (data) => {
-    const after = data?.entries || [];
-    const seen = memorySeen(bot) || [];
-    setMemorySeen(bot, [...seen, ...after.map((e2) => e2.fingerprint).filter((f2) => !before.has(f2))]);
+    const seen = memorySeen(bot);
+    if (!edited || seen === null) return;
+    if (!(data?.entries || []).some((e2) => e2.fingerprint === edited)) return;
+    if (!seen.includes(edited)) setMemorySeen(bot, [...seen, edited]);
   });
 }
 async function deleteMemoryNode(bot, id) {
