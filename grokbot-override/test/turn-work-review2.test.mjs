@@ -180,3 +180,50 @@ test('the card\'s answer is the settled result\'s full summary, not the live fra
   assert.equal(card.answer, full, 'the whole answer, from the settled result')
   assert.equal(card.state, 'done')
 })
+
+// ── self-check: Stop only on the card's own current run ───────────────────
+
+test('a settled card never takes a later run of its child whose frames have no delegation id yet', () => {
+  const T1 = T0 + 120_000
+  const spawn = delegateCall('d1', { tasks: [{ goal }] }, {
+    startedAt: T0 + 1000,
+    result: JSON.stringify({ delegation_id: 'dlg-1', results: [{ task_index: 0, subagent_id: 'sa-1', status: 'completed', summary: 'KLM 10:40', duration_seconds: 30 }] })
+  })
+  const resume = delegateCall('k1', { action: 'continue', subagent_id: 'sa-1', message: 'Now book it' }, { status: 'running', startedAt: T1 })
+  // A reload: the first run's frames are gone; the continuation's are not stamped yet.
+  const chat = chatWith([...turn('u1', [spawn]), ...turn('u2', [resume], T1 - 1000)])
+  chat.frame('subagent.spawn_requested', ident, T1 + 500)
+  chat.frame('subagent.start', ident, T1 + 1000)
+  const all = helpers(chat.get().items, { busy: true, subagents: chat.get().subagents })
+  const old = all.find(card => card.id === 'helper:d1:0')
+  const now = all.find(card => card.id === 'helper:k1:0')
+  assert.equal(old.state, 'done', 'the settled card keeps its own result')
+  assert.equal(old.stopId, undefined, 'and gets no Stop for the later run')
+  assert.equal(now.state, 'working')
+  assert.equal(now.stopId, 'sa-1')
+})
+
+test('one live run claimed by two cards: the card whose delegation id it carries, else neither', () => {
+  const spawn = delegateCall('d1', { tasks: [{ goal }] }, { startedAt: T0, result: JSON.stringify({ status: 'dispatched', delegation_id: 'dlg-1', goals: [goal], subagent_ids: ['sa-1'] }) })
+  const resume = delegateCall('k1', { action: 'continue', subagent_id: 'sa-1', message: 'Now book it' }, { status: 'running', startedAt: T0 + 500 })
+  const chat = chatWith(turn('u1', [spawn, resume]))
+  chat.frame('subagent.start', ident, T0 + 2000)
+  let cards = helpers(chat.get().items, { busy: true, subagents: chat.get().subagents })
+  assert.ok(cards.every(card => card.stopId === undefined), 'two weak claims: no Stop on either')
+  chat.frame('subagent.progress', { ...ident, delegation_id: 'dlg-1' }, T0 + 3000)
+  cards = helpers(chat.get().items, { busy: true, subagents: chat.get().subagents })
+  assert.equal(cards.find(card => card.id === 'helper:d1:0').stopId, 'sa-1', 'the stamped run is the spawn card\'s')
+  assert.equal(cards.filter(card => card.stopId).length, 1, 'one Stop only')
+})
+
+test('a card whose result says its run ended shows that, and no Stop, even while a frame still says running', () => {
+  const call = delegateCall('d1', { tasks: [{ goal }] }, {
+    startedAt: T0 + 1000,
+    result: JSON.stringify({ delegation_id: 'dlg-1', results: [{ task_index: 0, subagent_id: 'sa-1', status: 'completed', summary: 'KLM 10:40' }] })
+  })
+  const chat = chatWith(turn('u1', [call]))
+  chat.frame('subagent.start', { ...ident, delegation_id: 'dlg-1' }, T0 + 2000)
+  const [card] = helpers(chat.get().items, { busy: true, subagents: chat.get().subagents })
+  assert.equal(card.state, 'done')
+  assert.equal(card.stopId, undefined)
+})

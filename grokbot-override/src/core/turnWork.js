@@ -376,12 +376,14 @@ const liveRun = record => ({ ...record, live: true })
 
 /**
  * The run a card with an identity shows, or null. A card that knows its
- * delegation id takes the child's current run when that run carries the id,
- * else the earlier run that did (a continued child keeps its subagent_id and
- * gets a new delegation id), else a current run whose frames have no id yet
- * and that started after the call. A card that only knows the subagent id (a
- * continue still being placed) takes a run started after the call, never
- * the finished run before it.
+ * delegation id takes the child's current run when that run carries the id
+ * (`exact`), else the earlier run that did (a continued child keeps its
+ * subagent_id and gets a new delegation id), else a current run whose frames
+ * have no id yet and that started after the call. A card that only knows the
+ * subagent id (a continue still being placed) takes a run started after the
+ * call, never the finished run before it. A card whose own result says its
+ * run finished takes only an exact or archived match: a later run of the same
+ * child is never its run.
  */
 function identityRun(card, records) {
   const since = card.tool.startedAt
@@ -389,13 +391,13 @@ function identityRun(card, records) {
   for (const record of records) {
     if (card.subagentId ? record.subagentId !== card.subagentId : record.taskIndex !== card.task.index) continue
     if (card.delegationId) {
-      if (sameDelegation(record.delegationId, card.delegationId)) return liveRun(record)
+      if (sameDelegation(record.delegationId, card.delegationId)) return { ...liveRun(record), exact: true }
       const past = (Array.isArray(record.past) ? record.past : []).findLast(run => sameDelegation(run.delegationId, card.delegationId))
       if (past) return { ...past, id: record.id, subagentId: record.subagentId, live: false }
-      if (card.subagentId && !record.delegationId && fresh(record)) return liveRun(record)
+      if (card.subagentId && !card.settled && !record.delegationId && fresh(record)) return liveRun(record)
       continue
     }
-    if (fresh(record)) return liveRun(record)
+    if (!card.settled && fresh(record)) return liveRun(record)
   }
   return null
 }
@@ -414,13 +416,25 @@ export function joinHelpers(tools, subagents) {
   const cards = delegateCards(Array.isArray(tools) ? tools : [])
   const joined = new Map()
   const taken = new Set()
+  // A child's current run belongs to one card at most: the card whose
+  // delegation id it carries; with no such card and several claiming it by
+  // weaker signs, to none of them (no live status, no Stop).
+  const claims = new Map()
   for (const card of cards) {
     if (card.unjoinable || (!card.subagentId && !card.delegationId)) continue
     const run = identityRun(card, records)
-    if (run) {
+    if (!run) continue
+    if (!run.live) {
       joined.set(card.key, run)
-      if (run.live) taken.add(run.id)
+      continue
     }
+    claims.set(run.id, [...(claims.get(run.id) || []), { card, run }])
+  }
+  for (const [id, list] of claims) {
+    const exact = list.filter(claim => claim.run.exact)
+    const owner = exact.length === 1 ? exact[0] : list.length === 1 ? list[0] : null
+    if (owner) joined.set(owner.card.key, owner.run)
+    taken.add(id)
   }
   const owned = cards.map(card => card.delegationId).filter(Boolean)
   const byGoal = new Map()
@@ -466,7 +480,9 @@ export function helperCards(tool, { subagents = {}, turnRunning = false, joined 
     return tasks.map(task => {
       const stored = byIndex.get(task.index)
       const live = runs.get(`${tool.id}:${task.index}`) || null
-      let state = helperState(live?.status) || stored?.state || ''
+      // The card's own settled result has the last word on its run.
+      const finished = ['done', 'failed', 'stopped'].includes(stored?.state)
+      let state = (finished ? stored.state : helperState(live?.status) || stored?.state) || ''
       if (!state) {
         if (tool.status === 'running') state = 'working'
         else if (tool.status === 'error' || error) state = 'failed'
@@ -488,7 +504,9 @@ export function helperCards(tool, { subagents = {}, turnRunning = false, joined 
         // child_run.py: the result entry keeps `summary`, the completion
         // frame sends `summary[:500]`); the live one is only a fallback.
         answer: stored?.summary || live?.summary || (state === 'failed' ? error : '') || '',
-        ...(state === 'working' && live?.live && live.subagentId ? { stopId: live.subagentId } : {})
+        // Stop only for the child's current run, while that run itself says
+        // it is working and the card's result does not say it ended.
+        ...(state === 'working' && !finished && live?.live && helperState(live.status) === 'working' && live.subagentId ? { stopId: live.subagentId } : {})
       }
     })
   }

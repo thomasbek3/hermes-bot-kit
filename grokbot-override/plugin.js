@@ -44482,13 +44482,13 @@ function identityRun(card, records) {
   for (const record of records) {
     if (card.subagentId ? record.subagentId !== card.subagentId : record.taskIndex !== card.task.index) continue;
     if (card.delegationId) {
-      if (sameDelegation(record.delegationId, card.delegationId)) return liveRun(record);
+      if (sameDelegation(record.delegationId, card.delegationId)) return { ...liveRun(record), exact: true };
       const past = (Array.isArray(record.past) ? record.past : []).findLast((run) => sameDelegation(run.delegationId, card.delegationId));
       if (past) return { ...past, id: record.id, subagentId: record.subagentId, live: false };
-      if (card.subagentId && !record.delegationId && fresh(record)) return liveRun(record);
+      if (card.subagentId && !card.settled && !record.delegationId && fresh(record)) return liveRun(record);
       continue;
     }
-    if (fresh(record)) return liveRun(record);
+    if (!card.settled && fresh(record)) return liveRun(record);
   }
   return null;
 }
@@ -44497,13 +44497,22 @@ function joinHelpers(tools, subagents) {
   const cards = delegateCards(Array.isArray(tools) ? tools : []);
   const joined = /* @__PURE__ */ new Map();
   const taken = /* @__PURE__ */ new Set();
+  const claims = /* @__PURE__ */ new Map();
   for (const card of cards) {
     if (card.unjoinable || !card.subagentId && !card.delegationId) continue;
     const run = identityRun(card, records);
-    if (run) {
+    if (!run) continue;
+    if (!run.live) {
       joined.set(card.key, run);
-      if (run.live) taken.add(run.id);
+      continue;
     }
+    claims.set(run.id, [...claims.get(run.id) || [], { card, run }]);
+  }
+  for (const [id, list] of claims) {
+    const exact = list.filter((claim) => claim.run.exact);
+    const owner = exact.length === 1 ? exact[0] : list.length === 1 ? list[0] : null;
+    if (owner) joined.set(owner.card.key, owner.run);
+    taken.add(id);
   }
   const owned = cards.map((card) => card.delegationId).filter(Boolean);
   const byGoal = /* @__PURE__ */ new Map();
@@ -44538,7 +44547,8 @@ function helperCards(tool, { subagents = {}, turnRunning = false, joined } = {})
     return tasks.map((task) => {
       const stored = byIndex.get(task.index);
       const live = runs.get(`${tool.id}:${task.index}`) || null;
-      let state = helperState(live?.status) || stored?.state || "";
+      const finished = ["done", "failed", "stopped"].includes(stored?.state);
+      let state = (finished ? stored.state : helperState(live?.status) || stored?.state) || "";
       if (!state) {
         if (tool.status === "running") state = "working";
         else if (tool.status === "error" || error) state = "failed";
@@ -44560,7 +44570,9 @@ function helperCards(tool, { subagents = {}, turnRunning = false, joined } = {})
         // child_run.py: the result entry keeps `summary`, the completion
         // frame sends `summary[:500]`); the live one is only a fallback.
         answer: stored?.summary || live?.summary || (state === "failed" ? error : "") || "",
-        ...state === "working" && live?.live && live.subagentId ? { stopId: live.subagentId } : {}
+        // Stop only for the child's current run, while that run itself says
+        // it is working and the card's result does not say it ended.
+        ...state === "working" && !finished && live?.live && helperState(live.status) === "working" && live.subagentId ? { stopId: live.subagentId } : {}
       };
     });
   }

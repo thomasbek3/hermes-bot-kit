@@ -187,8 +187,11 @@ delegation id, or a start after a finished run, starts a new run (status, answer
 Stop shows again while it runs). A frame for an earlier delegation, even a late `start`, updates only that
 archived run, and a non-start frame for an unseen delegation is archived; neither ever becomes current, and a
 finished run stays finished through a late progress frame. The finished run stays on its own card (matched by
-its delegation id), and the continue's card never shows the run before it. **Stop** shows only while a live child with an id is
-running and calls `subagent.interrupt {session_id, subagent_id}` (`tui_gateway/methods_subagents.py`), as stock's
+its delegation id), and the continue's card never shows the run before it. **Stop** shows only on the card of a child's current run, while
+that run's own frames say it is working and the card's own result does not say it ended; one live run belongs to
+one card at most (the card whose delegation id it carries; with only weaker claims from several cards, none), and a
+card whose result says its run finished never takes a later run of the same child (`test/turn-work-review2.test.mjs`).
+It calls `subagent.interrupt {session_id, subagent_id}` (`tui_gateway/methods_subagents.py`), as stock's
 `subagent-controls.tsx` does. A bot-to-bot message (the messaging protocol's
 `hermes -p <agent> chat … -q "Message from 🤖 …"` terminal call) is a **Message to <bot>** card with that bot's
 avatar and what was said; sent in the background it has no reply yet (the reply arrives as its own background

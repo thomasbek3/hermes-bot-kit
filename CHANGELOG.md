@@ -22,7 +22,8 @@
   `delegation_id` so a second task with the same goal never takes over an earlier card or its
   Stop, a task its backend refused is a Failed card with the reason (its running siblings keep
   their own Stop), and a continued helper shows its new run (Working, Stop, then its new answer) while the
-  earlier card keeps the first one, also when a late frame of the earlier run arrives; a bot-to-bot message is a
+  earlier card keeps the first one, also when a late frame of the earlier run arrives (Stop only ever shows
+  on the card of the child's current run); a bot-to-bot message is a
   **Message to <bot>** card. Files a turn wrote or patched show as file cards after its reply,
   at the absolute path the tool's result reports (never the call's own, possibly relative,
   argument), without the ones a `MEDIA:` line already sends. `src/core/turnWork.js`, `src/ui/Work.tsx`;
