@@ -20,7 +20,7 @@
   calls stay ordinary tool rows with their output), from Hermes's `subagent.*` frames
   live and the `delegate_task` result after a reload, joined by Hermes's `subagent_id` /
   `delegation_id` so a second task with the same goal never takes over an earlier card or its
-  Stop, a task its backend refused is a Failed card with the reason (its running siblings keep
+  Stop (a card matched only by its goal offers Stop just for a run that started after it), a task its backend refused is a Failed card with the reason (its running siblings keep
   their own Stop), and a continued helper shows its new run (Working, Stop, then its new answer) while the
   earlier card keeps the first one, also when a late frame of the earlier run arrives (Stop only ever shows
   on the card of the child's current run); a bot-to-bot message is a

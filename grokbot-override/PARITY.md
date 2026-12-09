@@ -179,7 +179,7 @@ against the result's `results[].subagent_id` / the dispatch handle's `subagent_i
 (`agent/subagents/progress.py` `_identity_kwargs`) against the result's `delegation_id` (or a unit's
 `units[].delegation_id`); a child stamped with a delegation id a card owns is never another card's. A task its backend refused (`agent/subagents/routes.py` `refused_entry`, `route.refused`) has no child: the dispatch handle's `subagent_ids` lists the built children only, in task order, with the refusals under `refused` (`agent/subagents/batch.py` `_dispatched_payload`), so the ids map onto the task indexes left after the refused ones; the refused task is a **Failed** card with the refusal reason and no Stop. When the ids, `count`, `refused` and `units` do not add up, the cards they would name get no live status and no Stop. The goal
 text is only a fallback for old results without ids, and only when exactly one card for that goal has neither an
-id nor a settled result; otherwise no card gets live status or Stop, so starting a second task with the same goal
+id nor a settled result (such a card offers Stop only for a run whose own start frame came after its call began, never an older run); otherwise no card gets live status or Stop, so starting a second task with the same goal
 never flips the earlier card back to Working (`test/turn-work-review1.test.mjs`). A continued child keeps its
 `subagent_id` and gets a new `delegation_id` (`agent/subagents/continuation.py`), so the chat keeps one run per (child, delegation id). The current run is the one whose `spawn_requested` /
 `start` frame came last (frames carry no sequence number, so arrival order decides): a start for an unseen

@@ -44442,6 +44442,8 @@ function applySubagentEvent(subagents, type, payload, now) {
     taskCount: Number.isInteger(payload.task_count) ? payload.task_count : prev?.taskCount || 1,
     status: frameStatus(type, payload, prev?.status),
     startedAt: prev?.startedAt ?? now,
+    // When this run's own start frame arrived (a goal-only join needs it to offer Stop).
+    ...STARTS.has(type) && !prev?.startSeenAt ? { startSeenAt: now } : prev?.startSeenAt ? { startSeenAt: prev.startSeenAt } : {},
     updatedAt: now,
     ...typeof payload.model === "string" && payload.model ? { model: payload.model } : prev?.model ? { model: prev.model } : {},
     ...Number.isFinite(payload.duration_seconds) ? { durationS: payload.duration_seconds } : prev?.durationS !== void 0 ? { durationS: prev.durationS } : {},
@@ -44530,7 +44532,8 @@ function joinHelpers(tools, subagents) {
     const exact = pool.filter((record) => record.taskIndex === card.task.index);
     const best = (exact.length ? exact : pool).reduce((top, record) => !top || (record.startedAt || 0) >= (top.startedAt || 0) ? record : top, null);
     if (best) {
-      joined.set(card.key, liveRun(best));
+      const owns = Boolean(since && best.startSeenAt && best.startSeenAt >= since);
+      joined.set(card.key, { ...liveRun(best), ...owns ? {} : { byGoal: true } });
       taken.add(best.id);
     }
   }
@@ -44572,7 +44575,7 @@ function helperCards(tool, { subagents = {}, turnRunning = false, joined } = {})
         answer: stored?.summary || live?.summary || (state === "failed" ? error : "") || "",
         // Stop only for the child's current run, while that run itself says
         // it is working and the card's result does not say it ended.
-        ...state === "working" && !finished && live?.live && helperState(live.status) === "working" && live.subagentId ? { stopId: live.subagentId } : {}
+        ...state === "working" && !finished && live?.live && !live.byGoal && helperState(live.status) === "working" && live.subagentId ? { stopId: live.subagentId } : {}
       };
     });
   }

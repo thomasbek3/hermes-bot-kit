@@ -227,3 +227,24 @@ test('a card whose result says its run ended shows that, and no Stop, even while
   assert.equal(card.state, 'done')
   assert.equal(card.stopId, undefined)
 })
+
+// ── review round 3 ────────────────────────────────────────────────────────
+
+test('a new same-goal card never gets Stop for an older child it only matches by goal', () => {
+  // The older call's card is outside the loaded history page; only its child's
+  // frames are known. The new call has no ids yet (still placing its child).
+  const fresh = delegateCall('d-new', { goal: 'Check prices' }, { status: 'running', startedAt: T0 + 1000, result: undefined })
+  const chat = chatWith(turn('u9', [fresh]))
+  chat.frame('subagent.progress', { goal: 'Check prices', task_index: 0, task_count: 1, subagent_id: 'sa-old', delegation_id: 'dlg-old', status: 'running' }, T0 + 1500)
+  const [card] = helpers(chat.get().items, { busy: true, subagents: chat.get().subagents })
+  assert.ok(card, 'the new call still draws its card')
+  assert.equal(card.stopId, undefined, 'no Stop: a goal match is not ownership, it would interrupt sa-old')
+})
+
+test('a goal-only join still offers Stop for the run that started after its call', () => {
+  const fresh = delegateCall('d-new', { goal: 'Check prices' }, { status: 'running', startedAt: T0 + 1000, result: undefined })
+  const chat = chatWith(turn('u10', [fresh]))
+  chat.frame('subagent.start', { goal: 'Check prices', task_index: 0, task_count: 1, subagent_id: 'sa-new' }, T0 + 1200)
+  const [card] = helpers(chat.get().items, { busy: true, subagents: chat.get().subagents })
+  assert.equal(card.stopId, 'sa-new')
+})
