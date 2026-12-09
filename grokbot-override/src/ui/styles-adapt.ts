@@ -203,6 +203,9 @@ const ADAPT_SRC = /* css */ `
 /* Bot bubbles: flat, no sheen, ring or shadow. User bubbles keep the
    reference's look in the bot's colour. */
 .bubble.is-agent { background: var(--color-bubble-agent-flat); box-shadow: none; border: 0; }
+/* A structured reply (a list, code, a table, a quote) gets a roomier bubble;
+   a quick texting reply keeps the tight one. */
+.bubble.is-agent:has(.md :is(ul, ol, table, blockquote, .gbo-code)) { padding: 10px 14px; }
 .bubble.is-user { color: var(--gbo-tint-fg, #FFFFFF); }
 .bubble.is-user a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .bubble.is-user code { background: #FFFFFF2E; border-radius: 4px; padding: 1px 4px; font-family: var(--font-mono-stack); font-size: 13px; }
@@ -268,7 +271,7 @@ const ADAPT_SRC = /* css */ `
 .md .aui-md ul { list-style: disc; }
 .md .aui-md ol { list-style: decimal; }
 .md .aui-md li { margin: 0; padding-left: 0; }
-.md .aui-md li + li { margin-top: 2px; }
+.md .aui-md li + li { margin-top: 4px; }
 .md .aui-md li > p { margin: 0; }
 .md .aui-md li::marker { color: var(--color-text-tertiary); }
 .md .aui-md a { color: var(--color-text-primary); font-weight: inherit; text-decoration: underline; text-decoration-color: var(--color-border-primary); text-underline-offset: 2px; }
@@ -297,8 +300,20 @@ a.gbo-src-host.is-bare .gbo-src-label { font-size: var(--gbo-src-label-size, 15p
 .md .aui-md :is(strong, b) { font-weight: 600; color: inherit; }
 .md .aui-md :is(h1, h2, h3, h4, h5, h6) { font-size: 15px; line-height: 22px; font-weight: 600; letter-spacing: inherit; color: inherit; }
 .md .aui-md h1 { font-size: 17px; line-height: 24px; }
+/* A bold label line ("**Status**", texting-style v2) and a heading read as a
+   small section head: more room above, its list close below (Rakazo's
+   headings: ~0.9em above, ~0.35em below). */
+.md .aui-md > * + :is(p:has(> strong:first-child), h1, h2, h3, h4, h5, h6) { margin-top: 14px; }
+.md .aui-md :is(p:has(> strong:first-child), h1, h2, h3, h4, h5, h6) + :is(ul, ol) { margin-top: 5px; }
 .md .aui-md blockquote { padding-left: 10px; border-left: 2px solid var(--color-border-primary); color: var(--color-text-secondary); font-style: normal; }
-.md .aui-md :not(pre) > code { font-family: var(--font-mono-stack); font-size: 13px; font-weight: inherit; line-height: inherit; background: var(--color-bg-tertiary); padding: 1px 4px; border-radius: 4px; color: inherit; }
+/* Inline code is a chip: the code-block surface with a hairline edge, so it
+   reads on the grey bubble too (spacing pass, measured against Rakazo's chat
+   markdown: 1px edge, ~0.35em radius, ~0.08em 0.32em padding). */
+.md .aui-md :not(pre) > code {
+  font-family: var(--font-mono-stack); font-size: 13px; font-weight: inherit; line-height: inherit; color: inherit;
+  background: var(--color-code-block); padding: 1px 5px; border-radius: 5px; box-shadow: var(--color-border-tertiary) 0 0 0 1px inset;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
 .md .aui-md code::before, .md .aui-md code::after { content: none; }
 .md .aui-md pre {
   background: var(--color-bg-subtle); border-radius: var(--radius-sm); padding: 8px 12px; overflow-x: auto;
@@ -454,10 +469,10 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
    text; long lines wrap instead of running off the bubble; full height up
    to 60 lines, longer ones folded to 40 with a "Show more" text button. */
 .md > * + .gbo-code, .md > .gbo-code + * { margin-top: 10px; }
-.gbo-code { position: relative; min-width: 0; background: var(--color-code-block); border-radius: 10px; overflow: hidden; }
-.gbo-code-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 6px 0 12px; min-height: 28px; }
+.gbo-code { position: relative; min-width: 0; background: var(--color-code-block); border-radius: 12px; overflow: hidden; box-shadow: var(--color-border-tertiary) 0 0 0 1px inset; }
+.gbo-code-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 6px 0 14px; min-height: 28px; }
 .gbo-code-lang { color: var(--color-text-secondary); font-size: 12px; line-height: 22px; text-transform: lowercase; }
-.md .gbo-code pre { margin: 0; padding: 4px 12px 10px; background: var(--color-code-block); color: var(--color-text-primary); white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; overflow-x: hidden; }
+.md .gbo-code pre { margin: 0; padding: 4px 14px 12px; background: var(--color-code-block); color: var(--color-text-primary); white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; overflow-x: hidden; }
 .md .gbo-code pre code { background: none; padding: 0; border-radius: 0; font-size: inherit; white-space: inherit; }
 .md .gbo-code pre.is-folded { max-height: calc(var(--gbo-code-lines) * 20px + 16px); overflow-y: hidden; }
 .gbo-code-copy {
@@ -500,6 +515,56 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
   background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; animation: shimmer 1.4s linear infinite;
 }
 .activity-line__mark .gbo-avatar { width: 20px; height: 20px; }
+
+/* A turn's "Worked for" row (core/turnWork.js): one quiet line, the tool
+   rows open right below it; .is-in-fold groups draw only their list. */
+.gbo-work-fold { margin: -4px 0 0; }
+.gbo-work-fold-btn {
+  display: inline-flex; align-items: center; gap: 4px; max-width: calc(100% - 4px); padding: 2px 8px; margin-left: 4px; border: 0; border-radius: var(--radius-full);
+  background: none; font: inherit; font-size: 12px; line-height: 16px; letter-spacing: 0.12px; color: var(--color-text-tertiary); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.gbo-work-fold-btn:hover { background: var(--color-bg-hover); color: var(--color-text-secondary); }
+.gbo-work-fold-btn svg { width: 10px; height: 10px; opacity: 0.66; transform: rotate(90deg); transition: transform 160ms var(--ease-out); }
+.gbo-work-fold-btn.is-open svg { transform: rotate(-90deg); }
+.gbo-work-fold .gbo-shimmer, .gbo-helper .gbo-shimmer {
+  color: transparent; background: linear-gradient(90deg, var(--color-text-tertiary) 0%, var(--color-text-tertiary) 35%, var(--color-text-primary) 50%, var(--color-text-tertiary) 65%, var(--color-text-tertiary) 100%);
+  background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; animation: shimmer 1.4s linear infinite;
+}
+.gbo-tools-wrap.is-in-fold { margin: 0; }
+.gbo-tools.is-open-list ul { margin-top: 2px; }
+
+/* Helper cards: a delegated child or a message to another bot. Compact, in
+   the card idiom; the status dot is the only colour. */
+.gbo-helper {
+  max-width: min(100%, 520px); padding: 8px 10px; border-radius: 12px; background: var(--color-bg-subtle);
+  box-shadow: var(--color-border-tertiary) 0 0 0 0.5px inset; display: flex; flex-direction: column; gap: 6px; min-width: 0;
+}
+.gbo-helper-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gbo-helper-avatar { flex: none; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; color: var(--color-text-secondary); }
+.gbo-helper-avatar > svg { width: 16px; height: 16px; }
+.gbo-helper-avatar .gbo-avatar { width: 24px; height: 24px; }
+.gbo-helper-titles { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.gbo-helper-name { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--color-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gbo-helper-task { font-size: 12px; line-height: 16px; color: var(--color-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gbo-helper-status { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: var(--color-text-tertiary); }
+.gbo-helper-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-text-tertiary); }
+.gbo-helper.is-working .gbo-helper-dot { background: var(--color-warn); }
+.gbo-helper.is-done .gbo-helper-dot { background: var(--color-success); }
+.gbo-helper.is-failed .gbo-helper-dot { background: var(--color-danger); }
+.gbo-helper-time { font-variant-numeric: tabular-nums; }
+.gbo-helper-stop { flex: none; height: 24px; padding: 0 10px; font-size: 12px; }
+.gbo-helper-detail > summary {
+  list-style: none; display: inline-flex; align-items: center; gap: 4px; padding: 0 2px; font-size: 12px; line-height: 16px; color: var(--color-text-tertiary); cursor: pointer; user-select: none;
+}
+.gbo-helper-detail > summary::-webkit-details-marker { display: none; }
+.gbo-helper-detail > summary:hover { color: var(--color-text-secondary); }
+.gbo-helper-detail > summary svg { order: 1; width: 10px; height: 10px; opacity: 0.66; transform: rotate(90deg); transition: transform 160ms var(--ease-out); }
+.gbo-helper-detail[open] > summary svg { transform: rotate(-90deg); }
+.gbo-helper-answer {
+  margin: 6px 0 2px; padding: 0 0 0 10px; border-left: 1px solid var(--color-border-tertiary); max-height: 240px; overflow: auto;
+  font-size: 13px; line-height: 19px; color: var(--color-text-secondary); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.gbo-turn-files .gbo-files { margin-top: 0; }
 
 /* Approval card (the reference's card) and the override's other cards
    (questions, group chats) in its question-card idiom. */

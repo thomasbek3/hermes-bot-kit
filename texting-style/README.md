@@ -4,11 +4,13 @@
 > *look* like texting; this makes your bots *talk* like texting.
 
 A tiny Hermes **agent plugin** (not a desktop plugin) that applies an SMS
-doctrine to each bot's canonical **Bot Chat only**: reply short by default
-(1-2 sentences), mirror the user's length, no headers or bullet lists in
-chat, ack first then report when doing real work, and go long only when
-asked or when the deliverable itself is long. Work sessions and every other
-conversation stay long-form.
+doctrine to each bot's canonical **Bot Chat only**: quick back-and-forth stays
+short (1-2 sentences, mirroring the user's length); an answer with 3 or more
+parts (steps, options, a status report, a comparison) opens with a one-line
+answer, then short **bold labels** and bullets, with names, commands and
+paths in inline `code` and no big `#` headings; ack first then report when
+doing real work; go long only when asked or when the deliverable itself is
+long. Work sessions and every other conversation stay long-form.
 
 No tools, no network calls. The full doctrine is the `DOCTRINE` string at
 the top of [`__init__.py`](__init__.py) — edit it to taste.
@@ -56,7 +58,13 @@ Two delivery paths, so it works on brand-new and years-old chats alike:
    hook covers the gap: each turn, if the session is a Bot Chat whose stored
    system prompt lacks the doctrine, the doctrine is injected as per-turn
    context. Once an epoch rebuild bakes the section in, the hook goes
-   silent automatically. The bot will truthfully say the rules are "not in
+   silent automatically.
+
+The doctrine heading is versioned: `## Texting register (v2)`. The hook looks
+for that exact heading, so a Bot Chat whose frozen prompt still holds the
+older `## Texting register` rules (which banned bullets and bold) gets v2
+each turn, with a line saying v2 replaces the earlier rules, until a rebuild
+bakes v2 in. The bot will truthfully say the rules are "not in
    my frozen prompt" — they arrive with each message instead, and the
    doctrine says so.
 

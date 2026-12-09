@@ -14,7 +14,8 @@ import { displayName, rowKey } from '../core/roster.js'
 import { cornerClass, groupMessages } from '../core/groups.js'
 import { clock, withDividers } from '../core/time.js'
 import { withNewMarker } from '../core/newMarker.js'
-import { activityLabel, visibleItems } from '../core/workRows.js'
+import { activityLabel, withoutSilence } from '../core/workRows.js'
+import { withTurnWork } from '../core/turnWork.js'
 import { withWorkTimes } from '../core/workTime.js'
 import { streamSafeParts } from '../core/streamSafe.js'
 import { previewStartHeight } from '../core/directives.js'
@@ -36,6 +37,7 @@ import { ProfilePanel } from './Profile'
 import { OverlayScroll } from './OverlayScroll'
 import { SettledChoiceCard, WaitingCard } from './Prompts'
 import { ToolGroup } from './Tools'
+import { HelperCard, TurnFiles, WorkFoldRow } from './Work'
 import { useStore } from './store'
 
 function Thinking({ text }: { text: string }) {
@@ -433,6 +435,12 @@ function Item({
       )
     case 'tools':
       return <ToolGroup item={item} bot={bot} />
+    case 'work-fold':
+      return <WorkFoldRow item={item} />
+    case 'helper':
+      return <HelperCard item={item} bot={bot} controller={controller} />
+    case 'turn-files':
+      return <TurnFiles item={item} bot={bot} />
     case 'approval':
       return <ApprovalCard item={item} onAnswer={onAnswer} />
     case 'email-draft':
@@ -528,9 +536,12 @@ const useController = () => React.useContext(SlotContext).controller()
 
 function Transcript({ state, bot, meta, onPrefill }: { state: any; bot: any; meta: any; onPrefill?: (text: string) => void }) {
   const items = state.chat.items
-  // Thought and tool rows are hidden unless the work-rows preference shows
-  // them (core/workRows.js); display only, the chat keeps every item.
+  // A turn's thought and tool rows fold into one "Worked for" row unless the
+  // work-rows preference shows them all (core/turnWork.js); helper cards and
+  // edited files always show. Display only, the chat keeps every item.
   const showWork = useStore(app.showWork)
+  const openFolds = useStore(app.openFolds)
+  const foldPrefix = `${rowKey(bot)}|${String(state.storedId || '')}`
   const mine = React.useMemo(() => {
     // React identity (renderKey): the stored copy of a sent bubble replacing
     // it is not a new message of yours, so it does not pin again.
@@ -553,9 +564,24 @@ function Transcript({ state, bot, meta, onPrefill }: { state: any; bot: any; met
   const decorated = React.useMemo(
     () =>
       groupMessages(
-        withNewMarker(withDividers(withTurnCards(visibleItems(withWorkTimes(withEmailDrafts(items), { busy: Boolean(state.chat.busy) }), showWork), { busy: Boolean(state.chat.busy), retry: state.turnRetry })), newLine.id)
+        withNewMarker(
+          withDividers(
+            withTurnCards(
+              withTurnWork(withoutSilence(withWorkTimes(withEmailDrafts(items), { busy: Boolean(state.chat.busy) })), {
+                showWork,
+                open: openFolds,
+                busy: Boolean(state.chat.busy),
+                subagents: state.chat.subagents,
+                keyPrefix: foldPrefix,
+                cwd: state.chat.cwd
+              }),
+              { busy: Boolean(state.chat.busy), retry: state.turnRetry }
+            )
+          ),
+          newLine.id
+        )
       ),
-    [items, showWork, newLine.id, state.chat.busy, state.turnRetry]
+    [items, showWork, openFolds, foldPrefix, newLine.id, state.chat.busy, state.chat.subagents, state.chat.cwd, state.turnRetry]
   )
   const controller = useController()
   const answer = (requestId: string, choice: string) => void controller?.respondApproval(requestId, choice)

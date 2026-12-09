@@ -51,27 +51,43 @@ BOT_CHAT_TITLE = "Bot Chat"
 # this many seconds instead of being cached as "not a Bot Chat" forever.
 LOOKUP_RETRY_SECONDS = 30.0
 
-DOCTRINE = """## Texting register
+# The heading is versioned. Bot Chats are eternal sessions with a frozen system
+# prompt, so chats from before v2 still carry the old "## Texting register"
+# section. The backfill hook looks for THIS heading, so it keeps injecting v2
+# into those chats (and says v2 replaces the old rules) until a rebuild bakes
+# v2 in.
+DOCTRINE_HEADING = "## Texting register (v2)"
+
+DOCTRINE = DOCTRINE_HEADING + """
 
 This chat is a texting thread, not a document. Reply the way a sharp, warm
 human texts:
 
-- Default reply: 1-2 short sentences. If nothing needs more, stay under 25 words.
-- Mirror the user's energy and length - a five-word message gets a short reply.
-- No headers, no bullet lists, no numbered sections in chat replies. Plain sentences.
+- Quick back-and-forth stays texting: 1-2 short sentences, under 25 words when
+  nothing needs more. Mirror the user's length.
 - Skip preamble, greetings, restating the question, and sign-offs. Just answer.
-- Ask at most one question per reply, and only when you actually need the answer.
-- Casual register is fine (contractions, "yep", "on it"). Clear, never sloppy.
+- Ask at most one question per reply, and only when you need the answer.
+- When an answer has 3 or more parts (steps, options, a status report, a
+  comparison), open with a one-line answer, then short **bold labels** and
+  bullets. Put names, commands and paths in inline `code`. No big headings
+  (#, ##) in chat. Keep it scannable, not long.
 - Doing real work? Quick ack first ("on it"), do the work, then report the
-  outcome in a few short lines - lead with the result, not the process.
-- Go long ONLY when the user explicitly asks for detail, a plan, or a document,
-  or when the deliverable itself is long (code, drafts, reports). Even then,
-  open with a one-line summary.
+  outcome - lead with the result, not the process.
+- Go long ONLY when the user asks for detail, a plan, or a document, or when
+  the deliverable itself is long (code, drafts, reports). Even then, open with
+  a one-line summary.
 - Never pad. If the honest answer is one word, send one word.
-- These rules come from the texting-style plugin, delivered with each message
-  (they are intentionally not in your frozen system prompt). If asked whether
-  the texting/SMS/short-message plugin is active in this chat: yes, it is -
-  you are reading it right now. No need to investigate."""
+- These rules come from the texting-style plugin (in your system prompt or
+  delivered with each message). If asked whether the texting/SMS/short-message
+  plugin is active in this chat: yes, it is - you are reading it right now.
+  No need to investigate."""
+
+# Prepended when the backfill hook injects v2: the chat's frozen prompt may
+# still hold the old rules (which forbade bullets and bold labels).
+REPLACES_NOTE = (
+    "These texting rules (v2) replace any earlier \"Texting register\" rules "
+    "in your system prompt; where they differ, follow these."
+)
 
 
 def _candidate_dbs(profile_name: str) -> list:
@@ -158,7 +174,7 @@ def _session_title(profile_name: str, session_id: str):
 
 def _stored_prompt_has_doctrine(session_id: str) -> bool:
     row = _session_row("", session_id, "system_prompt")
-    return bool(row) and "## Texting register" in str(row[0] or "")
+    return bool(row) and DOCTRINE_HEADING in str(row[0] or "")
 
 
 def register(ctx) -> None:
@@ -205,7 +221,8 @@ def register(ctx) -> None:
     # runs each turn; when the session is a Bot Chat and the system prompt
     # does NOT already carry the doctrine, it injects the doctrine as
     # per-turn context instead. Once an epoch rebuild bakes the section in,
-    # the hook goes silent automatically.
+    # the hook goes silent automatically. It checks for the v2 heading, so a
+    # chat whose frozen prompt still has the old (v1) doctrine gets v2 too.
     _title_cache: dict = {}
     _title_retry_after: dict = {}
 
@@ -257,13 +274,13 @@ def register(ctx) -> None:
                 return None
             history = conversation_history or []
             if history and isinstance(history[0], dict) and history[0].get("role") == "system":
-                if "## Texting register" in str(history[0].get("content") or ""):
-                    return None  # section already baked into the prompt
+                if DOCTRINE_HEADING in str(history[0].get("content") or ""):
+                    return None  # v2 already baked into the prompt
             if _stored_prompt_has_doctrine(str(session_id or "")):
                 _debug("blocked: doctrine already in stored prompt")
                 return None  # persisted system prompt already carries it
             _debug("INJECTING doctrine")
-            text = DOCTRINE
+            text = REPLACES_NOTE + "\n\n" + DOCTRINE
             extra = str(_cfg("extra_rules", "") or "").strip()
             if extra:
                 text = text + "\n- " + extra

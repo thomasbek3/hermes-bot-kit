@@ -7,6 +7,9 @@
 // (history.js BACKGROUND_NOTICE_KINDS: "Background task finished") are
 // hidden and come back with them. Approvals, questions, other notices, errors (a failed turn's error
 // card included), commands and the working indicator are never hidden.
+// The chat itself now folds a turn's work rows behind one "Worked for" row
+// (core/turnWork.js withTurnWork); `visibleItems` is that fold, closed, for
+// callers that want the plain view.
 //
 // The setting is the override's own: the palette command "Grokbot Override:
 // show work rows" toggles `showWork` in its plugin storage (hidden by

@@ -19,6 +19,7 @@ import { applyConnectionUpdate, inputRequestFrom, keepCardProgress } from './pro
 import { completeDetail, startDetail } from './tools.js'
 import { isSilenceReply } from './silence.js'
 import { END_KINDS, startsTurn } from './workTime.js'
+import { applySubagentEvent } from './turnWork.js'
 
 export function emptyLive() {
   return { turnId: '', cursor: undefined, bubbleId: null, toolsId: null, reasoning: '', streamed: false, sealed: '' }
@@ -371,6 +372,23 @@ export function applyEvent(state, event, now = Date.now()) {
       })
       return hit ? { ...state, items } : state
     }
+
+    // Delegated children (tui_gateway/tool_progress.py _progress_subagent):
+    // kept by child id for the helper cards (core/turnWork.js). Never a
+    // transcript item, so a re-read of the history keeps them (`...chat`).
+    case 'subagent.spawn_requested':
+    case 'subagent.start':
+    case 'subagent.progress':
+    case 'subagent.thinking':
+    case 'subagent.tool':
+    case 'subagent.complete':
+      return { ...state, subagents: applySubagentEvent(state.subagents, type, payload, now) }
+
+    // The session's working folder (tui_gateway/contracts/common.py
+    // SessionLiveInfo.cwd, the `session.info` frame): an older file tool's
+    // relative path resolves against it (core/turnWork.js editedFiles).
+    case 'session.info':
+      return typeof payload.cwd === 'string' && payload.cwd && payload.cwd !== state.cwd ? { ...state, cwd: payload.cwd } : state
 
     case 'approval.cancelled': {
       const ids = Array.isArray(payload.request_ids) ? payload.request_ids.map(String) : []

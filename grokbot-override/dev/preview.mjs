@@ -90,7 +90,7 @@ function slackPages() {
 
 mkdirSync(outDir, { recursive: true })
 const file = await bundlePreview()
-const { render, renderAvatarSheet, renderComputerCard, renderScreenState, CARDS_DEMO_FILES, CARDS_DEMO_ITEMS, DIRECTIVE_FILES, DIRECTIVE_ITEMS, LIVE_APPROVAL_FILES, LIVE_APPROVAL_ITEMS, LIVE_APPROVAL_SETTLED_FILES, LIVE_APPROVAL_SETTLED_ITEMS, LIVE_EMAIL_ITEMS, LIVE_TASK_FILES, LIVE_TASK_ITEMS, CARD_ITEMS, CARD_MULTI_WAITING, CARD_SETTLED_ITEMS, CARD_WAITING, MD_ITEMS, NEW_ITEMS, NEW_ITEMS_FIRST_UNREAD, SHORT_ITEMS, USER_ITEMS } = await import(pathToFileURL(file).href)
+const { render, renderAvatarSheet, renderComputerCard, renderScreenState, CARDS_DEMO_FILES, CARDS_DEMO_ITEMS, DIRECTIVE_FILES, DIRECTIVE_ITEMS, LIVE_APPROVAL_FILES, LIVE_APPROVAL_ITEMS, LIVE_APPROVAL_SETTLED_FILES, LIVE_APPROVAL_SETTLED_ITEMS, LIVE_EMAIL_ITEMS, LIVE_TASK_FILES, LIVE_TASK_ITEMS, CARD_ITEMS, CARD_MULTI_WAITING, CARD_SETTLED_ITEMS, CARD_WAITING, MD_ITEMS, NEW_ITEMS, NEW_ITEMS_FIRST_UNREAD, SHORT_ITEMS, SPACING_ITEMS, USER_ITEMS } = await import(pathToFileURL(file).href)
 const host = live ? hostCss() : ''
 if (live && !host) console.warn('no Hermes stylesheet found: rendering without the host cascade')
 // ROSTER indexes: 0 travel, 1 scholar, 4 recipes (pink), 5 sunny (yellow).
@@ -155,7 +155,10 @@ const pages = live ? {
   'dark-pick.html': { theme: 'dark', selected: false },
   'dark-empty.html': { theme: 'dark', items: [], busy: false },
   'dark-idle.html': { theme: 'dark', busy: false },
-  'light-empty.html': { theme: 'light', items: [], busy: false }
+  'light-empty.html': { theme: 'light', items: [], busy: false },
+  // The spacing pass: a structured reply under its "Worked for" row.
+  'light-spacing.html': { theme: 'light', botIndex: 1, items: SPACING_ITEMS, busy: false, hasMore: false, panelOpen: false },
+  'dark-spacing.html': { theme: 'dark', botIndex: 1, items: SPACING_ITEMS, busy: false, hasMore: false, panelOpen: false }
 }
 for (const [name, options] of Object.entries(pages)) {
   const html = render(framed ? { ...options, frame: live ? LIVE : WINDOW, hostCss: host } : options)

@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+- **Grokbot Override: tidier bot replies.** A bold label line ("**Status**") now sits like a
+  small section head (more room above, its list close below), list items are 4px apart, inline
+  `code` is a chip with a hairline edge, code blocks have an edge, and a reply with a list, code,
+  a table or a quote gets a roomier bubble (a quick texting reply keeps the tight one). Colours,
+  themes, bubble width and your own bubbles are unchanged. Spacing measured against Rakazo's chat
+  markdown (values only, see `grokbot-override/NOTICE.md`). `src/ui/styles-adapt.ts`; test
+  `grokbot-override/test/spacing-pass.test.mjs`; preview pages `light-spacing.html` /
+  `dark-spacing.html` (`node dev/preview.mjs <dir>`).
+
+- **Grokbot Override: Rakazo-style turn work.** A turn that used tools shows one collapsed
+  **Worked for 2m 14s · 6 steps** row instead of hiding its work; tapping it shows that turn's
+  thinking, tool rows and background lines, and it stays open when the turn is re-read. No row
+  for a turn without tool steps; **show work rows** still shows everything. Delegated work is a
+  **Helper** card per child task (goal, Working / Done / Failed with time, **Stop** through
+  Hermes's `subagent.interrupt`, the full answer behind a fold; `delegate_task` list / steer / stop
+  calls stay ordinary tool rows with their output), from Hermes's `subagent.*` frames
+  live and the `delegate_task` result after a reload, joined by Hermes's `subagent_id` /
+  `delegation_id` so a second task with the same goal never takes over an earlier card or its
+  Stop (a card matched only by its goal offers Stop just for a run that started after it), a task its backend refused is a Failed card with the reason (its running siblings keep
+  their own Stop), and a continued helper shows its new run (Working, Stop, then its new answer) while the
+  earlier card keeps the first one, also when a late frame of the earlier run arrives (Stop only ever shows
+  on the card of the child's current run); a bot-to-bot message is a
+  **Message to <bot>** card. Files a turn wrote or patched show as file cards after its reply,
+  at the absolute path the tool's result reports (never the call's own, possibly relative,
+  argument), without the ones a `MEDIA:` line already sends. `src/core/turnWork.js`, `src/ui/Work.tsx`;
+  tests `grokbot-override/test/turn-work.test.mjs`.
+
+- **texting-style v2: structure when it helps.** Quick back-and-forth still reads like
+  texting (1-2 short sentences, mirrored length, no preamble). An answer with 3 or more
+  parts now opens with a one-line answer, then short **bold labels** and bullets, with
+  inline `code` for names, commands and paths; no `#` headings in chat. The heading is now
+  `## Texting register (v2)`: Bot Chats whose frozen prompt still holds the old rules get v2
+  injected each turn, marked as replacing them. `texting-style/__init__.py`; tests
+  `texting-style/tests/test_doctrine_v2.py`.
+
 - **Hermes v1.0.0 support.** Checked against Hermes v1.0.0 (`2e0157dd`): every surface the
   desktop plugins use is present and no plugin changes were needed. remote-cua's version gate
   (`compat.SUPPORTED_HERMES`, `plugin.yaml` `requires_hermes`) refused v1.0.0; it now

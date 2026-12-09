@@ -11,7 +11,7 @@ import { RosterPane } from '../src/ui/Roster'
 import { CSS } from '../src/ui/styles'
 import { rowKey } from '../src/core/roster.js'
 import { overrideChromeCss } from '../src/core/stock.js'
-import { CARDS_DEMO_FILES, CARDS_DEMO_ITEMS, CARD_ITEMS, CARD_MULTI_WAITING, CARD_SETTLED_ITEMS, CARD_WAITING, CHAT_ITEMS, DIRECTIVE_FILES, DIRECTIVE_ITEMS, LIVE_APPROVAL_FILES, LIVE_APPROVAL_ITEMS, LIVE_APPROVAL_SETTLED_FILES, LIVE_APPROVAL_SETTLED_ITEMS, LIVE_EMAIL_ITEMS, LIVE_TASK_FILES, LIVE_TASK_ITEMS, MD_ITEMS, NEW_ITEMS, NEW_ITEMS_FIRST_UNREAD, ROSTER, SHORT_ITEMS, USER_ITEMS } from './fixtures'
+import { CARDS_DEMO_FILES, CARDS_DEMO_ITEMS, CARD_ITEMS, CARD_MULTI_WAITING, CARD_SETTLED_ITEMS, CARD_WAITING, CHAT_ITEMS, DIRECTIVE_FILES, DIRECTIVE_ITEMS, LIVE_APPROVAL_FILES, LIVE_APPROVAL_ITEMS, LIVE_APPROVAL_SETTLED_FILES, LIVE_APPROVAL_SETTLED_ITEMS, LIVE_EMAIL_ITEMS, LIVE_TASK_FILES, LIVE_TASK_ITEMS, MD_ITEMS, NEW_ITEMS, NEW_ITEMS_FIRST_UNREAD, ROSTER, SHORT_ITEMS, SPACING_ITEMS, USER_ITEMS } from './fixtures'
 import { BOT_SWATCHES } from '../src/core/colors.js'
 import { ShapeFace } from '../src/ui/Avatar'
 import { AVATAR_SHAPES, avatarShapeFor } from '../src/ui/avatarShapes'
@@ -22,6 +22,7 @@ import { slack } from '../src/ui/slackActions'
 import { SlackConnect } from '../src/ui/SlackConnect'
 import { BotScreen, screenStore, screenThumbKey, screenThumbs } from '../src/ui/Screen'
 import { ProfilePanel } from '../src/ui/Profile'
+import { HelperCard, TurnFiles, WorkFoldRow } from '../src/ui/Work'
 import { deflateSync } from 'node:zlib'
 const avatarShapeForKey = (key: string) => avatarShapeFor(key).name
 
@@ -267,7 +268,7 @@ export function render({
   const chrome = frame?.lights ? `\n${overrideChromeCss()}` : ''
   return `<!doctype html><html class="${theme === 'dark' ? 'dark' : ''}"><head><meta charset="utf-8">${host}<style>${CSS}\n${PAGE_CSS}${chrome}</style></head><body>${body}${connectSheet}</body></html>`
 }
-export { CARDS_DEMO_FILES, CARDS_DEMO_ITEMS, CARD_ITEMS, CARD_MULTI_WAITING, CARD_SETTLED_ITEMS, CARD_WAITING, CSS, DIRECTIVE_FILES, DIRECTIVE_ITEMS, LIVE_APPROVAL_FILES, LIVE_APPROVAL_ITEMS, LIVE_APPROVAL_SETTLED_FILES, LIVE_APPROVAL_SETTLED_ITEMS, LIVE_EMAIL_ITEMS, LIVE_TASK_FILES, LIVE_TASK_ITEMS, MD_ITEMS, NEW_ITEMS, NEW_ITEMS_FIRST_UNREAD, SHORT_ITEMS, USER_ITEMS }
+export { CARDS_DEMO_FILES, CARDS_DEMO_ITEMS, CARD_ITEMS, CARD_MULTI_WAITING, CARD_SETTLED_ITEMS, CARD_WAITING, CSS, DIRECTIVE_FILES, DIRECTIVE_ITEMS, LIVE_APPROVAL_FILES, LIVE_APPROVAL_ITEMS, LIVE_APPROVAL_SETTLED_FILES, LIVE_APPROVAL_SETTLED_ITEMS, LIVE_EMAIL_ITEMS, LIVE_TASK_FILES, LIVE_TASK_ITEMS, MD_ITEMS, NEW_ITEMS, NEW_ITEMS_FIRST_UNREAD, SHORT_ITEMS, SPACING_ITEMS, USER_ITEMS }
 
 // Test seams (review r2): the real app module and UI pieces, on the fake SDK.
 export * as appApi from '../src/ui/app'
@@ -283,6 +284,26 @@ export * as newMarkerApi from '../src/core/newMarker.js'
 export * as personApi from '../src/core/person.js'
 export function renderElement(component: any, props: any) {
   return renderToStaticMarkup(React.createElement(component, props))
+}
+
+/** The turn-work blocks (core/turnWork.js) as the chat draws them. */
+export function renderItems(items: any[]) {
+  const bot = ROSTER[0]
+  const controller = { stopHelper: async () => true }
+  app.roster.set({ rows: ROSTER, sources: [], origin: 'stock', error: null, updatedAt: Date.now(), localMeta: {} })
+  return renderToStaticMarkup(
+    <>
+      {items.map(item =>
+        item.kind === 'work-fold' ? (
+          <WorkFoldRow key={item.id} item={item} />
+        ) : item.kind === 'helper' ? (
+          <HelperCard key={item.id} item={item} bot={bot} controller={controller} />
+        ) : (
+          <TurnFiles key={item.id} item={item} bot={bot} />
+        )
+      )}
+    </>
+  )
 }
 
 // Test seams (roster-side parity): actions and their stores, on the fake SDK.
