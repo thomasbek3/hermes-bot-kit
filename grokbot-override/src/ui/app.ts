@@ -369,6 +369,9 @@ function storageSet(key: string, value: unknown) {
   }
 }
 
+/** The override's own plugin storage, for modules outside app.ts. */
+export const pluginStorage = { get: storageGet, set: storageSet }
+
 // ── roster ───────────────────────────────────────────────────────────────
 
 export function activeConnectionId(): null | string {

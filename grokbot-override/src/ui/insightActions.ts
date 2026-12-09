@@ -8,6 +8,8 @@ import { restDetail, restErrorKind } from '../core/insight.js'
 import { listTriggersRequest, createTriggerRequest, deleteTriggerRequest, toggleTriggerRequest, triggersFrom, turnOnWebhooksRequest } from '../core/triggers.js'
 import { rowKey } from '../core/roster.js'
 import { APPLIES_NOTE, applyChange, permissionsFrom, previewArgv, previewLine, readConfigRequest, writeAllowRequest, writeDenyRequest } from '../core/permissions.js'
+import { cleanSeenStore, deleteNodeRequest, editNodeRequest, learningGraphRequest, memoryFrom, memoryStatusRequest, nodeDetailRequest } from '../core/memory.js'
+import { pluginStorage } from './app'
 import { botRest, botScope, request } from './rosterActions'
 import { createStore } from './store'
 
@@ -132,4 +134,48 @@ export async function previewPermission(bot: any, text: string): Promise<string>
   } catch {
     return ''
   }
+}
+
+// ── Memory (core/memory.js) ─────────────────────────────────────────────
+
+export const MEMORY_SEEN_KEY = 'memorySeen'
+
+export const loadMemory = (bot: any) =>
+  loadSection('memory', bot, async scope => {
+    const [graph, status] = await Promise.all([rest(learningGraphRequest(scope)), rest(memoryStatusRequest(scope)).catch(() => null)])
+    return memoryFrom(graph, status)
+  })
+
+/** The fingerprints this bot's Memory section has shown (null: never looked). */
+export function memorySeen(bot: any): null | string[] {
+  const all = cleanSeenStore(pluginStorage.get<any>(MEMORY_SEEN_KEY, {}))
+  return Object.prototype.hasOwnProperty.call(all, rowKey(bot)) ? all[rowKey(bot)] : null
+}
+
+export function setMemorySeen(bot: any, fingerprints: string[]) {
+  const all = cleanSeenStore(pluginStorage.get<any>(MEMORY_SEEN_KEY, {}))
+  pluginStorage.set(MEMORY_SEEN_KEY, cleanSeenStore({ ...all, [rowKey(bot)]: fingerprints }))
+}
+
+/** An entry's (or skill's SKILL.md) whole text, for an edit or View. */
+export async function memoryNodeText(bot: any, id: string): Promise<string> {
+  const answer: any = await rest(nodeDetailRequest(scopeFor(bot), id))
+  return String(answer?.content ?? '')
+}
+
+/** Rewrite one entry (Hermes's memory lock; refused if it changed meanwhile).
+ *  The edited entry is not NEW to you: its new fingerprint joins the record. */
+export async function editMemoryEntry(bot: any, id: string, content: string) {
+  const before = new Set(((insight.get()[sectionKey('memory', bot)]?.data?.entries || []) as any[]).map(e => e.fingerprint))
+  await rest(editNodeRequest(scopeFor(bot), id, content))
+  await loadMemory(bot)
+  const after: any[] = insight.get()[sectionKey('memory', bot)]?.data?.entries || []
+  const seen = memorySeen(bot) || []
+  setMemorySeen(bot, [...seen, ...after.map(e => e.fingerprint).filter(f => !before.has(f))])
+}
+
+/** Forget one entry, or archive one learned skill (restorable). */
+export async function deleteMemoryNode(bot: any, id: string) {
+  await rest(deleteNodeRequest(scopeFor(bot), id))
+  await loadMemory(bot)
 }

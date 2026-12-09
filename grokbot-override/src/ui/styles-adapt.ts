@@ -938,6 +938,19 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
 .gbo-perm-row .gbo-job-actions { top: 50%; transform: translateY(-50%); }
 .gbo-perm-preview { font-size: 12px; line-height: 16px; color: var(--color-text-secondary); overflow-wrap: anywhere; }
 .gbo-perm-preview.is-hermes { color: var(--color-ink); }
+/* Memory: plain sentences, a small NEW tag, the learned skills under them. */
+.gbo-memory-row { min-height: 32px; }
+.gbo-memory-text { display: block; font-size: 13px; line-height: 18px; color: var(--color-ink); white-space: normal; overflow-wrap: anywhere; }
+.gbo-memory-new {
+  display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 4px; vertical-align: 1px;
+  font-size: 10px; line-height: 14px; font-weight: 600; letter-spacing: 0.4px; color: #FFFFFF; background: var(--bot-action, var(--color-primary));
+}
+.gbo-memory-row .gbo-job-actions { top: 4px; transform: none; right: 6px; }
+.gbo-memory-skill-text {
+  margin: 2px 8px 6px; padding: 8px 10px; max-height: 220px; overflow: auto; border-radius: 8px; background: var(--color-bg-subtle);
+  font-family: var(--font-mono-stack); font-size: 12px; line-height: 18px; color: var(--color-text-secondary); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.gbo-memory-skill .gbo-link-btn { padding: 0 6px; font-size: 12px; }
 /* The Model card: one setting row, the model name and a chevron on the right. */
 .gbo-model-row { height: 36px; padding: 6px 8px; gap: 12px; cursor: pointer; }
 .gbo-model-row:hover { background: var(--color-bg-hover); }

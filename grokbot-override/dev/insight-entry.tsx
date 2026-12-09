@@ -9,12 +9,14 @@ import { setSectionOpen } from '../src/ui/InsightSection'
 import { insight, sectionKey } from '../src/ui/insightActions'
 import { TriggersSection } from '../src/ui/Triggers'
 import { PermissionsSection } from '../src/ui/Permissions'
+import { MemorySection } from '../src/ui/Memory'
 
 export * as insightApi from '../src/ui/insightActions'
 
 const SECTIONS: Record<string, (props: { bot: any }) => React.ReactElement> = {
   triggers: ({ bot }) => <TriggersSection bot={bot} />,
-  permissions: ({ bot }) => <PermissionsSection bot={bot} />
+  permissions: ({ bot }) => <PermissionsSection bot={bot} />,
+  memory: ({ bot }) => <MemorySection bot={bot} />
 }
 
 /** One section for `bot`, open or closed, with its state seeded. */
@@ -24,3 +26,4 @@ export function renderSection(section: string, bot: any, state: any, { open = tr
   const Section = SECTIONS[section]
   return renderToStaticMarkup(<Section bot={bot} />)
 }
+export { app } from '../src/ui/app'

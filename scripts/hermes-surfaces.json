@@ -665,6 +665,15 @@
    "/api/gateway/restart": [
     "Grokbot Override"
    ],
+   "/api/learning/graph": [
+    "Grokbot Override"
+   ],
+   "/api/learning/node": [
+    "Grokbot Override"
+   ],
+   "/api/memory": [
+    "Grokbot Override"
+   ],
    "/api/messaging/platforms": [
     "Grokbot Override"
    ],
