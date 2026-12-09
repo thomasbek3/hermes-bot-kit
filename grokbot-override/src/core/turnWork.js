@@ -24,7 +24,9 @@
 //     `{"results": [{task_index, status, summary, duration_seconds}]}`). A
 //     child joins its card by the ids Hermes stamps on both sides
 //     (`subagent_id`, `delegation_id`; joinHelpers), the goal text only as a
-//     fallback for results without ids when one card alone could own it. Stop
+//     fallback for results without ids when one card alone could own it. A
+//     continued child (same subagent_id, new delegation id) starts a new run
+//     in the record; the finished one stays with its own card. Stop
 //     uses Hermes's `subagent.interrupt` (tui_gateway/methods_subagents.py),
 //     offered only while a live child with an id is running, as stock's status
 //     stack does (app/chat/composer/status-stack/subagent-controls.tsx).
@@ -173,6 +175,19 @@ export function delegateResults(tool) {
   return { byIndex: out, background, error, delegationId, subagentIds, unitIds }
 }
 
+/** A finished run of a child, as kept for its own card. */
+function pastRun(record) {
+  return {
+    delegationId: record.delegationId || '',
+    status: record.status,
+    startedAt: record.startedAt,
+    updatedAt: record.updatedAt,
+    ...(record.model ? { model: record.model } : {}),
+    ...(record.durationS !== undefined ? { durationS: record.durationS } : {}),
+    ...(record.summary ? { summary: record.summary } : {})
+  }
+}
+
 /** The reducer's view of one `subagent.*` frame. Each frame carries the
  *  child's identity (agent/subagents/progress.py `_identity_kwargs`:
  *  `subagent_id`, and `delegation_id` once the call has stamped it; wire
@@ -184,10 +199,29 @@ export function applySubagentEvent(subagents, type, payload, now) {
   const taskIndex = Number.isInteger(payload.task_index) ? payload.task_index : 0
   const id = String(payload.subagent_id || '') || `goal:${goal}:${taskIndex}`
   const delegationId = typeof payload.delegation_id === 'string' ? payload.delegation_id : ''
-  const prev = map[id]
-  const status = typeof payload.status === 'string' && payload.status ? payload.status : type === 'subagent.complete' ? 'completed' : prev?.status || (type === 'subagent.spawn_requested' ? 'queued' : 'running')
+  const before = map[id]
+  // A new run of the same child: Hermes's continue reuses the subagent_id
+  // with a new delegation id (agent/subagents/continuation.py `_start`), so a
+  // spawn_requested / start after a finished run, or a frame stamped with
+  // another delegation id, starts the record over (status, answer, duration,
+  // start time); the finished run is kept under `past` for its own card.
+  const restarted =
+    Boolean(before) &&
+    ((['subagent.spawn_requested', 'subagent.start'].includes(type) && ['done', 'failed', 'stopped'].includes(helperState(before.status))) ||
+      Boolean(delegationId && before.delegationId && delegationId !== before.delegationId))
+  const past = restarted ? [...(Array.isArray(before.past) ? before.past : []), pastRun(before)].slice(-8) : before?.past
+  const prev = restarted ? { subagentId: before.subagentId, goal: before.goal, taskCount: before.taskCount, ...(before.model ? { model: before.model } : {}) } : before
+  const status =
+    typeof payload.status === 'string' && payload.status
+      ? payload.status
+      : type === 'subagent.complete'
+        ? 'completed'
+        : type === 'subagent.start'
+          ? 'running'
+          : prev?.status || (type === 'subagent.spawn_requested' ? 'queued' : 'running')
   const record = {
     id,
+    ...(Array.isArray(past) && past.length ? { past } : {}),
     subagentId: String(payload.subagent_id || prev?.subagentId || ''),
     delegationId: delegationId || prev?.delegationId || '',
     goal: goal || prev?.goal || '',
@@ -241,13 +275,28 @@ function delegateCards(tools) {
 /** A record's current run, as a card reads it (`live`: Stop may target it). */
 const liveRun = record => ({ ...record, live: true })
 
-/** The run a card with an identity shows, or null. */
+/**
+ * The run a card with an identity shows, or null. A card that knows its
+ * delegation id takes the child's current run when that run carries the id,
+ * else the earlier run that did (a continued child keeps its subagent_id and
+ * gets a new delegation id), else a current run whose frames have no id yet
+ * and that started after the call. A card that only knows the subagent id (a
+ * continue still being placed) takes a run started after the call, never
+ * the finished run before it.
+ */
 function identityRun(card, records) {
+  const since = card.tool.startedAt
+  const fresh = run => !since || (run.startedAt || 0) >= since - 1000
   for (const record of records) {
-    if (card.subagentId) {
-      if (record.subagentId !== card.subagentId) continue
-    } else if (!(sameDelegation(record.delegationId, card.delegationId) && record.taskIndex === card.task.index)) continue
-    if (!card.delegationId || !record.delegationId || sameDelegation(record.delegationId, card.delegationId)) return liveRun(record)
+    if (card.subagentId ? record.subagentId !== card.subagentId : record.taskIndex !== card.task.index) continue
+    if (card.delegationId) {
+      if (sameDelegation(record.delegationId, card.delegationId)) return liveRun(record)
+      const past = (Array.isArray(record.past) ? record.past : []).findLast(run => sameDelegation(run.delegationId, card.delegationId))
+      if (past) return { ...past, id: record.id, subagentId: record.subagentId, live: false }
+      if (card.subagentId && !record.delegationId && fresh(record)) return liveRun(record)
+      continue
+    }
+    if (fresh(record)) return liveRun(record)
   }
   return null
 }
@@ -271,7 +320,7 @@ export function joinHelpers(tools, subagents) {
     const run = identityRun(card, records)
     if (run) {
       joined.set(card.key, run)
-      taken.add(run.id)
+      if (run.live) taken.add(run.id)
     }
   }
   const owned = cards.map(card => card.delegationId).filter(Boolean)

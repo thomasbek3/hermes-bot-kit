@@ -178,7 +178,11 @@ against the result's `results[].subagent_id` / the dispatch handle's `subagent_i
 `units[].delegation_id`); a child stamped with a delegation id a card owns is never another card's. The goal
 text is only a fallback for old results without ids, and only when exactly one card for that goal has neither an
 id nor a settled result; otherwise no card gets live status or Stop, so starting a second task with the same goal
-never flips the earlier card back to Working (`test/turn-work-review1.test.mjs`). **Stop** shows only while a live child with an id is
+never flips the earlier card back to Working (`test/turn-work-review1.test.mjs`). A continued child keeps its
+`subagent_id` and gets a new `delegation_id` (`agent/subagents/continuation.py`), so a `spawn_requested` / `start`
+frame after a finished run, or a frame with another delegation id, starts a new run: status, answer, duration
+and start time reset and Stop shows again while it runs; the finished run stays on its own card (matched by its
+delegation id), and the continue's card never shows the run before it. **Stop** shows only while a live child with an id is
 running and calls `subagent.interrupt {session_id, subagent_id}` (`tui_gateway/methods_subagents.py`), as stock's
 `subagent-controls.tsx` does. A bot-to-bot message (the messaging protocol's
 `hermes -p <agent> chat … -q "Message from 🤖 …"` terminal call) is a **Message to <bot>** card with that bot's

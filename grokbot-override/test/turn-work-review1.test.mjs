@@ -187,3 +187,67 @@ test('spawn (named or implied) and a continue that started a run are helper card
   assert.deepEqual(cards.map(card => card.task), ['Find hotels', 'Now book the cheapest'])
   assert.deepEqual(out.find(item => item.kind === 'tools').tools.map(row => row.id), ['k2'], 'a refused continue is a tool row with its error')
 })
+
+// ── 4. a continued child starts a new run ─────────────────────────────────
+
+test('continue: complete → spawn_requested → start shows Working with Stop; the next complete shows the new answer', () => {
+  const goal = 'Find flights'
+  const spawn = delegateCall('d1', { tasks: [{ goal }] }, { startedAt: T0 + 1000, result: JSON.stringify({ status: 'dispatched', delegation_id: 'dlg-1', goals: [goal], subagent_ids: ['sa-1'] }) })
+  const chat = chatWith(turn('u1', [spawn]))
+  const id = { goal, task_index: 0, task_count: 1, subagent_id: 'sa-1' }
+  chat.frame('subagent.start', { ...id, delegation_id: 'dlg-1' }, T0 + 2000)
+  chat.frame('subagent.complete', { ...id, delegation_id: 'dlg-1', status: 'completed', summary: 'KLM 10:40', duration_seconds: 30 }, T0 + 32_000)
+
+  // agent/subagents/continuation.py: same subagent_id, a new delegation_id.
+  const T1 = T0 + 120_000
+  const resume = delegateCall('k1', { action: 'continue', subagent_id: 'sa-1', message: 'Now book it' }, { status: 'running', startedAt: T1 + 1000 })
+  let items = [...chat.get().items, ...turn('u2', [resume], T1)]
+  const view = () => {
+    const all = helpers(items, { busy: true, subagents: chat.get().subagents })
+    return { first: all.find(card => card.id === 'helper:d1:0'), again: all.find(card => card.id === 'helper:k1:0') }
+  }
+  assert.equal(view().again, undefined, 'before the child restarts the continue is still a tool row, not the old run')
+
+  chat.frame('subagent.spawn_requested', id, T1 + 2000)
+  chat.frame('subagent.start', { ...id, delegation_id: 'dlg-2' }, T1 + 3000)
+  const record = chat.get().subagents['sa-1']
+  assert.equal(record.status, 'running')
+  assert.equal(record.summary, undefined, 'the old answer is cleared')
+  assert.equal(record.durationS, undefined, 'the old duration is cleared')
+  assert.equal(record.startedAt, T1 + 2000, 'a new start time')
+  let { first, again } = view()
+  assert.equal(again.state, 'working')
+  assert.equal(again.stopId, 'sa-1', 'Stop is back while it runs')
+  assert.equal(again.startedAt, T1 + 2000)
+  assert.equal(again.answer, '')
+  assert.equal(first.state, 'done', 'the first run\'s card keeps its own run')
+  assert.equal(first.answer, 'KLM 10:40')
+  assert.equal(first.stopId, undefined)
+
+  chat.frame('subagent.complete', { ...id, delegation_id: 'dlg-2', status: 'completed', summary: 'Booked, ref ABC123', duration_seconds: 12 }, T1 + 15_000)
+  ;({ first, again } = view())
+  assert.equal(again.state, 'done')
+  assert.equal(again.answer, 'Booked, ref ABC123')
+  assert.equal(again.durationS, 12)
+  assert.equal(again.stopId, undefined)
+  assert.equal(first.answer, 'KLM 10:40')
+  assert.equal(first.durationS, 30)
+
+  // The continue's dispatch handle arrives: it joins its run by delegation id.
+  items = items.map(item => (item.kind === 'tools' && item.tools[0]?.id === 'k1' ? { ...item, tools: [{ ...resume, status: 'done', result: JSON.stringify({ status: 'dispatched', delegation_id: 'dlg-2', subagent_ids: ['sa-1'] }) }] } : item))
+  assert.equal(view().again.answer, 'Booked, ref ABC123')
+})
+
+test('a frame with a new delegation id for the same child is a new run even without a terminal status between', () => {
+  let subagents = {}
+  const chat = chatWith([])
+  chat.frame('subagent.start', { goal: 'g', task_index: 0, task_count: 1, subagent_id: 'sa-1', delegation_id: 'dlg-1' }, T0)
+  chat.frame('subagent.tool', { goal: 'g', task_index: 0, task_count: 1, subagent_id: 'sa-1', delegation_id: 'dlg-1', tool_name: 'web_search', summary: 'half done', duration_seconds: 4 }, T0 + 4000)
+  chat.frame('subagent.start', { goal: 'g', task_index: 0, task_count: 1, subagent_id: 'sa-1', delegation_id: 'dlg-2' }, T0 + 9000)
+  subagents = chat.get().subagents
+  assert.equal(subagents['sa-1'].delegationId, 'dlg-2')
+  assert.equal(subagents['sa-1'].startedAt, T0 + 9000)
+  assert.equal(subagents['sa-1'].summary, undefined)
+  assert.equal(subagents['sa-1'].durationS, undefined)
+  assert.equal(subagents['sa-1'].lastTool, undefined)
+})

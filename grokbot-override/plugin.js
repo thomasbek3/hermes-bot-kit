@@ -44338,6 +44338,17 @@ function delegateResults(tool) {
   const error = !rows.length && typeof result.error === "string" ? result.error.trim() : "";
   return { byIndex: out, background, error, delegationId, subagentIds, unitIds };
 }
+function pastRun(record) {
+  return {
+    delegationId: record.delegationId || "",
+    status: record.status,
+    startedAt: record.startedAt,
+    updatedAt: record.updatedAt,
+    ...record.model ? { model: record.model } : {},
+    ...record.durationS !== void 0 ? { durationS: record.durationS } : {},
+    ...record.summary ? { summary: record.summary } : {}
+  };
+}
 function applySubagentEvent(subagents, type, payload, now) {
   const map = subagents && typeof subagents === "object" ? subagents : {};
   if (!payload || typeof payload !== "object") return map;
@@ -44345,10 +44356,14 @@ function applySubagentEvent(subagents, type, payload, now) {
   const taskIndex = Number.isInteger(payload.task_index) ? payload.task_index : 0;
   const id = String(payload.subagent_id || "") || `goal:${goal}:${taskIndex}`;
   const delegationId = typeof payload.delegation_id === "string" ? payload.delegation_id : "";
-  const prev = map[id];
-  const status = typeof payload.status === "string" && payload.status ? payload.status : type === "subagent.complete" ? "completed" : prev?.status || (type === "subagent.spawn_requested" ? "queued" : "running");
+  const before = map[id];
+  const restarted = Boolean(before) && (["subagent.spawn_requested", "subagent.start"].includes(type) && ["done", "failed", "stopped"].includes(helperState(before.status)) || Boolean(delegationId && before.delegationId && delegationId !== before.delegationId));
+  const past = restarted ? [...Array.isArray(before.past) ? before.past : [], pastRun(before)].slice(-8) : before?.past;
+  const prev = restarted ? { subagentId: before.subagentId, goal: before.goal, taskCount: before.taskCount, ...before.model ? { model: before.model } : {} } : before;
+  const status = typeof payload.status === "string" && payload.status ? payload.status : type === "subagent.complete" ? "completed" : type === "subagent.start" ? "running" : prev?.status || (type === "subagent.spawn_requested" ? "queued" : "running");
   const record = {
     id,
+    ...Array.isArray(past) && past.length ? { past } : {},
     subagentId: String(payload.subagent_id || prev?.subagentId || ""),
     delegationId: delegationId || prev?.delegationId || "",
     goal: goal || prev?.goal || "",
@@ -44391,11 +44406,18 @@ function delegateCards(tools) {
 }
 var liveRun = (record) => ({ ...record, live: true });
 function identityRun(card, records) {
+  const since = card.tool.startedAt;
+  const fresh = (run) => !since || (run.startedAt || 0) >= since - 1e3;
   for (const record of records) {
-    if (card.subagentId) {
-      if (record.subagentId !== card.subagentId) continue;
-    } else if (!(sameDelegation(record.delegationId, card.delegationId) && record.taskIndex === card.task.index)) continue;
-    if (!card.delegationId || !record.delegationId || sameDelegation(record.delegationId, card.delegationId)) return liveRun(record);
+    if (card.subagentId ? record.subagentId !== card.subagentId : record.taskIndex !== card.task.index) continue;
+    if (card.delegationId) {
+      if (sameDelegation(record.delegationId, card.delegationId)) return liveRun(record);
+      const past = (Array.isArray(record.past) ? record.past : []).findLast((run) => sameDelegation(run.delegationId, card.delegationId));
+      if (past) return { ...past, id: record.id, subagentId: record.subagentId, live: false };
+      if (card.subagentId && !record.delegationId && fresh(record)) return liveRun(record);
+      continue;
+    }
+    if (fresh(record)) return liveRun(record);
   }
   return null;
 }
@@ -44409,7 +44431,7 @@ function joinHelpers(tools, subagents) {
     const run = identityRun(card, records);
     if (run) {
       joined.set(card.key, run);
-      taken.add(run.id);
+      if (run.live) taken.add(run.id);
     }
   }
   const owned = cards.map((card) => card.delegationId).filter(Boolean);
