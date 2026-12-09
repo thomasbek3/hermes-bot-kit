@@ -44383,6 +44383,25 @@ function pastRun(record) {
     ...record.summary ? { summary: record.summary } : {}
   };
 }
+var STARTS = /* @__PURE__ */ new Set(["subagent.spawn_requested", "subagent.start"]);
+var terminal = (status) => ["done", "failed", "stopped"].includes(helperState(status));
+function frameStatus(type, payload, prevStatus) {
+  if (terminal(prevStatus) && !STARTS.has(type) && type !== "subagent.complete") return prevStatus;
+  if (typeof payload.status === "string" && payload.status) return payload.status;
+  if (type === "subagent.complete") return "completed";
+  if (type === "subagent.start") return "running";
+  return prevStatus || (type === "subagent.spawn_requested" ? "queued" : "running");
+}
+function updatePastRun(run, type, payload, now) {
+  return {
+    ...run,
+    status: frameStatus(type, payload, run.status),
+    updatedAt: now,
+    ...typeof payload.model === "string" && payload.model ? { model: payload.model } : {},
+    ...Number.isFinite(payload.duration_seconds) ? { durationS: payload.duration_seconds } : {},
+    ...typeof payload.summary === "string" && payload.summary.trim() ? { summary: payload.summary.trim() } : {}
+  };
+}
 function applySubagentEvent(subagents, type, payload, now) {
   const map = subagents && typeof subagents === "object" ? subagents : {};
   if (!payload || typeof payload !== "object") return map;
@@ -44391,30 +44410,44 @@ function applySubagentEvent(subagents, type, payload, now) {
   const id = String(payload.subagent_id || "") || `goal:${goal}:${taskIndex}`;
   const delegationId = typeof payload.delegation_id === "string" ? payload.delegation_id : "";
   const before = map[id];
-  const restarted = Boolean(before) && (["subagent.spawn_requested", "subagent.start"].includes(type) && ["done", "failed", "stopped"].includes(helperState(before.status)) || Boolean(delegationId && before.delegationId && delegationId !== before.delegationId));
-  const past = restarted ? [...Array.isArray(before.past) ? before.past : [], pastRun(before)].slice(-8) : before?.past;
+  const pastRuns = Array.isArray(before?.past) ? before.past : [];
+  const store = (record) => {
+    const next = { ...map, [id]: record };
+    const ids = Object.keys(next);
+    if (ids.length > 64) delete next[ids[0]];
+    return next;
+  };
+  if (before && delegationId && delegationId !== before.delegationId) {
+    const at = pastRuns.findLastIndex((run) => run.delegationId === delegationId);
+    if (at >= 0) {
+      const past2 = pastRuns.slice();
+      past2[at] = updatePastRun(past2[at], type, payload, now);
+      return store({ ...before, past: past2 });
+    }
+    if (!STARTS.has(type) && !(before.delegationId === "" && !terminal(before.status))) {
+      const run = updatePastRun({ delegationId, status: "", startedAt: now, updatedAt: now }, type, payload, now);
+      return store({ ...before, past: [...pastRuns, run].slice(-8) });
+    }
+  }
+  const restarted = Boolean(before) && STARTS.has(type) && (terminal(before.status) || Boolean(delegationId && before.delegationId && delegationId !== before.delegationId));
+  const past = restarted ? [...pastRuns, pastRun(before)].slice(-8) : pastRuns;
   const prev = restarted ? { subagentId: before.subagentId, goal: before.goal, taskCount: before.taskCount, ...before.model ? { model: before.model } : {} } : before;
-  const status = typeof payload.status === "string" && payload.status ? payload.status : type === "subagent.complete" ? "completed" : type === "subagent.start" ? "running" : prev?.status || (type === "subagent.spawn_requested" ? "queued" : "running");
-  const record = {
+  return store({
     id,
-    ...Array.isArray(past) && past.length ? { past } : {},
+    ...past.length ? { past } : {},
     subagentId: String(payload.subagent_id || prev?.subagentId || ""),
     delegationId: delegationId || prev?.delegationId || "",
     goal: goal || prev?.goal || "",
     taskIndex,
     taskCount: Number.isInteger(payload.task_count) ? payload.task_count : prev?.taskCount || 1,
-    status,
+    status: frameStatus(type, payload, prev?.status),
     startedAt: prev?.startedAt ?? now,
     updatedAt: now,
     ...typeof payload.model === "string" && payload.model ? { model: payload.model } : prev?.model ? { model: prev.model } : {},
     ...Number.isFinite(payload.duration_seconds) ? { durationS: payload.duration_seconds } : prev?.durationS !== void 0 ? { durationS: prev.durationS } : {},
     ...typeof payload.summary === "string" && payload.summary.trim() ? { summary: payload.summary.trim() } : prev?.summary ? { summary: prev.summary } : {},
     ...type === "subagent.tool" && typeof payload.tool_name === "string" ? { lastTool: payload.tool_name } : prev?.lastTool ? { lastTool: prev.lastTool } : {}
-  };
-  const next = { ...map, [id]: record };
-  const ids = Object.keys(next);
-  if (ids.length > 64) delete next[ids[0]];
-  return next;
+  });
 }
 var sameDelegation = (child, call) => Boolean(child && call) && (child === call || child.startsWith(`${call}-`));
 function delegateCards(tools) {

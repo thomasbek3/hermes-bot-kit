@@ -237,10 +237,49 @@ function pastRun(record) {
   }
 }
 
-/** The reducer's view of one `subagent.*` frame. Each frame carries the
- *  child's identity (agent/subagents/progress.py `_identity_kwargs`:
- *  `subagent_id`, and `delegation_id` once the call has stamped it; wire
- *  order tui_gateway/tool_progress.py `_SUBAGENT_FIELDS`). */
+const STARTS = new Set(['subagent.spawn_requested', 'subagent.start'])
+const terminal = status => ['done', 'failed', 'stopped'].includes(helperState(status))
+
+/** A frame's status for a run whose last status was `prevStatus`. A finished
+ *  run stays finished through a late progress / thinking / tool frame. */
+function frameStatus(type, payload, prevStatus) {
+  if (terminal(prevStatus) && !STARTS.has(type) && type !== 'subagent.complete') return prevStatus
+  if (typeof payload.status === 'string' && payload.status) return payload.status
+  if (type === 'subagent.complete') return 'completed'
+  if (type === 'subagent.start') return 'running'
+  return prevStatus || (type === 'subagent.spawn_requested' ? 'queued' : 'running')
+}
+
+/** One frame folded into an archived run: it updates that run only. */
+function updatePastRun(run, type, payload, now) {
+  return {
+    ...run,
+    status: frameStatus(type, payload, run.status),
+    updatedAt: now,
+    ...(typeof payload.model === 'string' && payload.model ? { model: payload.model } : {}),
+    ...(Number.isFinite(payload.duration_seconds) ? { durationS: payload.duration_seconds } : {}),
+    ...(typeof payload.summary === 'string' && payload.summary.trim() ? { summary: payload.summary.trim() } : {})
+  }
+}
+
+/**
+ * The reducer's view of one `subagent.*` frame. Each frame carries the
+ * child's identity (agent/subagents/progress.py `_identity_kwargs`:
+ * `subagent_id`, and `delegation_id` once the call has stamped it; wire order
+ * tui_gateway/tool_progress.py `_SUBAGENT_FIELDS`); there is no sequence
+ * number, so arrival order is the order.
+ *
+ * A record holds a child's CURRENT run at its top level and its earlier runs,
+ * one per delegation id, under `past`. Hermes's continue reuses the
+ * subagent_id with a new delegation id (agent/subagents/continuation.py
+ * `_start`). The current run is the one whose spawn_requested / start came
+ * last: a start for a delegation id the record has not seen, or a start after
+ * a finished run, makes a new current run (status, answer, duration and start
+ * time reset) and archives the one before. Any frame for an archived
+ * delegation updates only that archived run and never becomes current again,
+ * and a non-start frame for a delegation id never seen is kept as an archived
+ * run: only a start makes a run current, so only that run can offer Stop.
+ */
 export function applySubagentEvent(subagents, type, payload, now) {
   const map = subagents && typeof subagents === 'object' ? subagents : {}
   if (!payload || typeof payload !== 'object') return map
@@ -249,45 +288,52 @@ export function applySubagentEvent(subagents, type, payload, now) {
   const id = String(payload.subagent_id || '') || `goal:${goal}:${taskIndex}`
   const delegationId = typeof payload.delegation_id === 'string' ? payload.delegation_id : ''
   const before = map[id]
-  // A new run of the same child: Hermes's continue reuses the subagent_id
-  // with a new delegation id (agent/subagents/continuation.py `_start`), so a
-  // spawn_requested / start after a finished run, or a frame stamped with
-  // another delegation id, starts the record over (status, answer, duration,
-  // start time); the finished run is kept under `past` for its own card.
+  const pastRuns = Array.isArray(before?.past) ? before.past : []
+  const store = record => {
+    const next = { ...map, [id]: record }
+    const ids = Object.keys(next)
+    if (ids.length > 64) delete next[ids[0]]
+    return next
+  }
+
+  if (before && delegationId && delegationId !== before.delegationId) {
+    // A frame of an archived run: that run only.
+    const at = pastRuns.findLastIndex(run => run.delegationId === delegationId)
+    if (at >= 0) {
+      const past = pastRuns.slice()
+      past[at] = updatePastRun(past[at], type, payload, now)
+      return store({ ...before, past })
+    }
+    // A delegation never seen: only a start makes it current.
+    if (!STARTS.has(type) && !(before.delegationId === '' && !terminal(before.status))) {
+      const run = updatePastRun({ delegationId, status: '', startedAt: now, updatedAt: now }, type, payload, now)
+      return store({ ...before, past: [...pastRuns, run].slice(-8) })
+    }
+  }
+  // A new run of the same child: a start for an unseen delegation id, or a
+  // start after a finished run.
   const restarted =
     Boolean(before) &&
-    ((['subagent.spawn_requested', 'subagent.start'].includes(type) && ['done', 'failed', 'stopped'].includes(helperState(before.status))) ||
-      Boolean(delegationId && before.delegationId && delegationId !== before.delegationId))
-  const past = restarted ? [...(Array.isArray(before.past) ? before.past : []), pastRun(before)].slice(-8) : before?.past
+    STARTS.has(type) &&
+    (terminal(before.status) || Boolean(delegationId && before.delegationId && delegationId !== before.delegationId))
+  const past = restarted ? [...pastRuns, pastRun(before)].slice(-8) : pastRuns
   const prev = restarted ? { subagentId: before.subagentId, goal: before.goal, taskCount: before.taskCount, ...(before.model ? { model: before.model } : {}) } : before
-  const status =
-    typeof payload.status === 'string' && payload.status
-      ? payload.status
-      : type === 'subagent.complete'
-        ? 'completed'
-        : type === 'subagent.start'
-          ? 'running'
-          : prev?.status || (type === 'subagent.spawn_requested' ? 'queued' : 'running')
-  const record = {
+  return store({
     id,
-    ...(Array.isArray(past) && past.length ? { past } : {}),
+    ...(past.length ? { past } : {}),
     subagentId: String(payload.subagent_id || prev?.subagentId || ''),
     delegationId: delegationId || prev?.delegationId || '',
     goal: goal || prev?.goal || '',
     taskIndex,
     taskCount: Number.isInteger(payload.task_count) ? payload.task_count : prev?.taskCount || 1,
-    status,
+    status: frameStatus(type, payload, prev?.status),
     startedAt: prev?.startedAt ?? now,
     updatedAt: now,
     ...(typeof payload.model === 'string' && payload.model ? { model: payload.model } : prev?.model ? { model: prev.model } : {}),
     ...(Number.isFinite(payload.duration_seconds) ? { durationS: payload.duration_seconds } : prev?.durationS !== undefined ? { durationS: prev.durationS } : {}),
     ...(typeof payload.summary === 'string' && payload.summary.trim() ? { summary: payload.summary.trim() } : prev?.summary ? { summary: prev.summary } : {}),
     ...(type === 'subagent.tool' && typeof payload.tool_name === 'string' ? { lastTool: payload.tool_name } : prev?.lastTool ? { lastTool: prev.lastTool } : {})
-  }
-  const next = { ...map, [id]: record }
-  const ids = Object.keys(next)
-  if (ids.length > 64) delete next[ids[0]]
-  return next
+  })
 }
 
 // A child of a call carries the call's bare delegation id; one call split

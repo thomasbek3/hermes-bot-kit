@@ -96,3 +96,67 @@ test('a mapping that does not add up: no live status and no Stop on the cards it
     assert.ok(cards.every(card => card.startedAt === T0 + 1000), `${name}: no live start time`)
   }
 })
+
+// ── 2. a late frame of an earlier run ─────────────────────────────────────
+
+const goal = 'Find flights'
+const ident = { goal, task_index: 0, task_count: 1, subagent_id: 'sa-1' }
+
+function continued() {
+  const spawn = delegateCall('d1', { tasks: [{ goal }] }, { startedAt: T0 + 1000, result: JSON.stringify({ status: 'dispatched', delegation_id: 'dlg-1', goals: [goal], subagent_ids: ['sa-1'] }) })
+  const T1 = T0 + 120_000
+  // agent/subagents/continuation.py: same subagent_id, a new delegation_id.
+  const resume = delegateCall('k1', { action: 'continue', subagent_id: 'sa-1', message: 'Now book it' }, { startedAt: T1, result: JSON.stringify({ status: 'dispatched', delegation_id: 'dlg-2', subagent_ids: ['sa-1'] }) })
+  const chat = chatWith([...turn('u1', [spawn]), ...turn('u2', [resume], T1 - 1000)])
+  chat.frame('subagent.start', { ...ident, delegation_id: 'dlg-1' }, T0 + 2000)
+  chat.frame('subagent.complete', { ...ident, delegation_id: 'dlg-1', status: 'completed', summary: 'KLM 10:40', duration_seconds: 30 }, T0 + 32_000)
+  chat.frame('subagent.start', { ...ident, delegation_id: 'dlg-2' }, T1 + 1000)
+  const view = () => {
+    const all = helpers(chat.get().items, { busy: true, subagents: chat.get().subagents })
+    return { old: all.find(card => card.id === 'helper:d1:0'), now: all.find(card => card.id === 'helper:k1:0') }
+  }
+  return { chat, view, T1 }
+}
+
+test('old run start/complete → continuation start → old run progress: the old card stays Done, the new one keeps Stop', () => {
+  const { chat, view, T1 } = continued()
+  for (const type of ['subagent.progress', 'subagent.thinking', 'subagent.tool']) {
+    chat.frame(type, { ...ident, delegation_id: 'dlg-1', status: 'running', tool_name: 'web_search', text: 'late' }, T1 + 5000)
+    const { old, now } = view()
+    assert.equal(old.state, 'done', `${type}: the old card stays Done`)
+    assert.equal(old.answer, 'KLM 10:40')
+    assert.equal(old.stopId, undefined, `${type}: no Stop on the old card`)
+    assert.equal(now.state, 'working', `${type}: the new card stays Working`)
+    assert.equal(now.stopId, 'sa-1', `${type}: Stop stays on the new card`)
+    const record = chat.get().subagents['sa-1']
+    assert.equal(record.delegationId, 'dlg-2', 'the current run is still the continuation')
+    assert.equal(record.startedAt, T1 + 1000)
+  }
+})
+
+test('a late spawn_requested / start / complete of the old run updates only that run', () => {
+  const { chat, view, T1 } = continued()
+  chat.frame('subagent.start', { ...ident, delegation_id: 'dlg-1' }, T1 + 5000)
+  chat.frame('subagent.spawn_requested', { ...ident, delegation_id: 'dlg-1' }, T1 + 5000)
+  let { old, now } = view()
+  assert.equal(now.state, 'working')
+  assert.equal(now.stopId, 'sa-1')
+  assert.equal(old.stopId, undefined)
+  assert.equal(chat.get().subagents['sa-1'].delegationId, 'dlg-2')
+  chat.frame('subagent.complete', { ...ident, delegation_id: 'dlg-1', status: 'completed', summary: 'KLM 10:40 (final)', duration_seconds: 31 }, T1 + 6000)
+  ;({ old, now } = view())
+  assert.equal(old.answer, 'KLM 10:40 (final)', 'the archived run takes its own late answer')
+  assert.equal(now.state, 'working', 'the current run is untouched')
+  assert.equal(now.answer, '')
+  assert.equal(now.stopId, 'sa-1')
+})
+
+test('a non-start frame for a delegation never seen does not become current', () => {
+  let subagents = {}
+  const frame = (type, payload, at) => (subagents = applyEvent({ ...initialChatState([]), subagents }, { type, payload }, at).subagents)
+  frame('subagent.start', { ...ident, delegation_id: 'dlg-2' }, T0)
+  frame('subagent.progress', { ...ident, delegation_id: 'dlg-0', text: 'stray' }, T0 + 1000)
+  assert.equal(subagents['sa-1'].delegationId, 'dlg-2')
+  assert.equal(subagents['sa-1'].status, 'running')
+  assert.deepEqual(subagents['sa-1'].past.map(run => run.delegationId), ['dlg-0'])
+})
