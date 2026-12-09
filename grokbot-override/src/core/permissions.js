@@ -21,9 +21,21 @@
 //     GET /api/config, PUT /api/config {config}, which deep-merges under
 //     Hermes's config lock and replaces a list it is sent:
 //     hermes_cli/web_routers/config_env.py update_config, config.py
-//     _deep_merge), on the bot's own REST scope. Each write re-reads the list
-//     first and applies the one change to what is on disk now, so an "Always"
-//     approval saved a moment ago is not lost.
+//     _deep_merge), on the bot's own REST scope.
+//   - Hermes v1.0.0 has no way to add or remove ONE entry under its config
+//     lock from outside: PUT /api/config locks only its own merge
+//     (config_env.py:193, CONFIG_MUTATION_LOCK) and replaces the list it is
+//     sent; `hermes config set` replaces a whole value
+//     (hermes_cli/subcommands/config.py:27, config.py:3122 set_config_value);
+//     approval/gate.py:575 save_permanent_allowlist only adds and is not
+//     reachable remotely (`hermes approvals suggest --apply` adds mined
+//     proposals only, approvals_suggest.py:341). So a change is optimistic:
+//     it is based on the list the user saw, re-reads the list right before
+//     the PUT and is refused ("This list changed, reloaded — try again") when
+//     the list on disk differs from that snapshot; edits to one bot run one
+//     at a time. A removal is never undone by a later add: the add's
+//     snapshot still holds the removed entry, so it is refused. The window
+//     left is the re-read → PUT round trip (PARITY.md B6).
 //   - The add preview asks Hermes itself: `hermes approvals test --json --
 //     <text>` (hermes_cli/approvals_test.py), a dry run that never runs,
 //     prompts or saves, through the gateway's `cli.exec` on the bot's route.
@@ -96,6 +108,13 @@ export function applyChange(list, change) {
   if (change?.op === 'add') return current.includes(entry) ? current : [...current, entry]
   return current.filter(item => item !== entry)
 }
+
+/** True when two lists hold the same entries in the same order. */
+export function sameList(a, b) {
+  return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => item === b[i])
+}
+
+export const LIST_CHANGED = 'This list changed, reloaded — try again.'
 
 /** The cli.exec argv for Hermes's dry-run verdict on a command. */
 export function previewArgv(profile, text) {

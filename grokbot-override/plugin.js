@@ -64806,6 +64806,10 @@ function applyChange(list2, change) {
   if (change?.op === "add") return current.includes(entry) ? current : [...current, entry];
   return current.filter((item) => item !== entry);
 }
+function sameList(a2, b2) {
+  return Array.isArray(a2) && Array.isArray(b2) && a2.length === b2.length && a2.every((item, i) => item === b2[i]);
+}
+var LIST_CHANGED = "This list changed, reloaded — try again.";
 function previewArgv(profile, text3) {
   return ["--profile", String(profile), "approvals", "test", "--json", "--", String(text3 || "").trim()];
 }
@@ -64955,15 +64959,32 @@ async function turnOnWebhooks(bot) {
   noteSection("triggers", bot, WEBHOOKS_ON_NOTE);
 }
 var loadPermissions = (bot) => loadSection("permissions", bot, async (scope) => permissionsFrom(await rest(readConfigRequest(scope))));
-async function changePermission(bot, kind, op, entry) {
-  const scope = scopeFor(bot);
-  const fresh = permissionsFrom(await rest(readConfigRequest(scope)));
-  const current = kind === "allow" ? fresh.allow : fresh.deny;
-  if (current === null) throw new Error("This list is not in a form the override can edit. Use Hermes → Settings → Safety.");
-  const next = applyChange(current, { op, entry });
-  await rest(kind === "allow" ? writeAllowRequest(scope, next) : writeDenyRequest(scope, next));
-  await loadPermissions(bot);
-  noteSection("permissions", bot, APPLIES_NOTE);
+var permissionQueues = /* @__PURE__ */ new Map();
+function changePermission(bot, kind, op, entry) {
+  const owner = rowKey(bot);
+  const shown = insight.get()[sectionKey("permissions", bot)]?.data?.[kind];
+  const snapshot = Array.isArray(shown) ? [...shown] : null;
+  const run = async () => {
+    const scope = scopeFor(bot);
+    const fresh = permissionsFrom(await rest(readConfigRequest(scope)));
+    const current = kind === "allow" ? fresh.allow : fresh.deny;
+    if (current === null) throw new Error("This list is not in a form the override can edit. Use Hermes → Settings → Safety.");
+    if (!snapshot || !sameList(current, snapshot)) {
+      await loadPermissions(bot);
+      throw new Error(LIST_CHANGED);
+    }
+    const next = applyChange(current, { op, entry });
+    await rest(kind === "allow" ? writeAllowRequest(scope, next) : writeDenyRequest(scope, next));
+    await loadPermissions(bot);
+    noteSection("permissions", bot, APPLIES_NOTE);
+  };
+  const result = (permissionQueues.get(owner) || Promise.resolve()).then(run);
+  const tail = result.catch(() => void 0);
+  permissionQueues.set(owner, tail);
+  void tail.then(() => {
+    if (permissionQueues.get(owner) === tail) permissionQueues.delete(owner);
+  });
+  return result;
 }
 async function previewPermission(bot, text3) {
   const scope = scopeFor(bot);
@@ -65216,7 +65237,7 @@ var COPY2 = {
     label: denyLabel
   }
 };
-function AddRow({ bot, kind, list: list2, onDone }) {
+function AddRow({ bot, kind, list: list2, pending, track, onDone }) {
   const [text3, setText] = React24.useState("");
   const [preview, setPreview] = React24.useState("");
   const [checking, setChecking] = React24.useState(false);
@@ -65232,9 +65253,10 @@ function AddRow({ bot, kind, list: list2, onDone }) {
         event.preventDefault();
         const problem = entryProblem(list2, trimmed);
         if (problem) return setError(problem);
+        if (pending) return;
         setBusy(true);
         setError("");
-        changePermission(bot, kind, "add", trimmed).then(onDone).catch((err2) => setError(restDetail(err2))).finally(() => setBusy(false));
+        track(() => changePermission(bot, kind, "add", trimmed)).then(onDone).catch((err2) => setError(restDetail(err2))).finally(() => setBusy(false));
       },
       children: [
         /* @__PURE__ */ jsx26(
@@ -65273,13 +65295,13 @@ function AddRow({ bot, kind, list: list2, onDone }) {
             }
           ),
           /* @__PURE__ */ jsx26("button", { type: "button", className: "gbo-btn is-ghost is-small", disabled: busy, onClick: onDone, children: "Cancel" }),
-          /* @__PURE__ */ jsx26("button", { type: "submit", className: "gbo-btn is-primary is-small", disabled: busy || !trimmed, children: busy ? "Adding…" : "Add" })
+          /* @__PURE__ */ jsx26("button", { type: "submit", className: "gbo-btn is-primary is-small", disabled: busy || pending || !trimmed, children: busy ? "Adding…" : "Add" })
         ] })
       ]
     }
   );
 }
-function ListBlock({ bot, kind, list: list2 }) {
+function ListBlock({ bot, kind, list: list2, pending, track }) {
   const [adding, setAdding] = React24.useState(false);
   const [error, setError] = React24.useState("");
   const [removing, setRemoving] = React24.useState(null);
@@ -65301,24 +65323,30 @@ function ListBlock({ bot, kind, list: list2 }) {
           className: "icon-btn icon-btn--plain",
           title: "Remove",
           "aria-label": `Remove ${copy.label(entry)}`,
-          disabled: removing === entry,
+          disabled: pending || removing === entry,
           onClick: () => {
+            if (pending) return;
             setRemoving(entry);
             setError("");
-            changePermission(bot, kind, "remove", entry).catch((err2) => setError(restDetail(err2))).finally(() => setRemoving(null));
+            track(() => changePermission(bot, kind, "remove", entry)).catch((err2) => setError(restDetail(err2))).finally(() => setRemoving(null));
           },
           children: /* @__PURE__ */ jsx26(IconX, {})
         }
       ) })
     ] }, entry)),
     error ? /* @__PURE__ */ jsx26("div", { className: "gbo-form-error", children: error }) : null,
-    adding && list2 !== null ? /* @__PURE__ */ jsx26(AddRow, { bot, kind, list: list2, onDone: () => setAdding(false) }) : null
+    adding && list2 !== null ? /* @__PURE__ */ jsx26(AddRow, { bot, kind, list: list2, pending, track, onDone: () => setAdding(false) }) : null
   ] });
 }
 function PermissionsSection({ bot }) {
   const key = rowKey(bot);
   const state = useStore(insight)[sectionKey("permissions", bot)];
   const [open, toggle] = useSectionOpen("permissions");
+  const [pending, setPending] = React24.useState(false);
+  const track = (work) => {
+    setPending(true);
+    return work().finally(() => setPending(false));
+  };
   React24.useEffect(() => {
     void loadPermissions(bot);
   }, [key]);
@@ -65327,8 +65355,8 @@ function PermissionsSection({ bot }) {
   return /* @__PURE__ */ jsxs24(InsightSection, { id: "permissions", title: "Permissions", count, open, onToggle: toggle, actions: /* @__PURE__ */ jsx26(ReloadButton, { label: "Reload permissions", onClick: () => void loadPermissions(bot) }), children: [
     /* @__PURE__ */ jsx26(SectionStatus, { state, missing: MANAGE_IN_HERMES2 }),
     data ? /* @__PURE__ */ jsxs24(Fragment15, { children: [
-      /* @__PURE__ */ jsx26(ListBlock, { bot, kind: "allow", list: data.allow }, `allow-${key}`),
-      /* @__PURE__ */ jsx26(ListBlock, { bot, kind: "deny", list: data.deny }, `deny-${key}`)
+      /* @__PURE__ */ jsx26(ListBlock, { bot, kind: "allow", list: data.allow, pending, track }, `allow-${key}`),
+      /* @__PURE__ */ jsx26(ListBlock, { bot, kind: "deny", list: data.deny, pending, track }, `deny-${key}`)
     ] }) : null,
     state?.note ? /* @__PURE__ */ jsx26("div", { className: "gbo-insight-note", children: state.note }) : null
   ] });

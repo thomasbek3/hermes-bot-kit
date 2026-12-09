@@ -7,7 +7,7 @@
 import { restDetail, restErrorKind } from '../core/insight.js'
 import { listTriggersRequest, createTriggerRequest, deleteTriggerRequest, toggleTriggerRequest, triggersFrom, turnOnWebhooksRequest } from '../core/triggers.js'
 import { rowKey } from '../core/roster.js'
-import { APPLIES_NOTE, applyChange, permissionsFrom, previewArgv, previewLine, readConfigRequest, writeAllowRequest, writeDenyRequest } from '../core/permissions.js'
+import { APPLIES_NOTE, applyChange, LIST_CHANGED, permissionsFrom, previewArgv, previewLine, readConfigRequest, sameList, writeAllowRequest, writeDenyRequest } from '../core/permissions.js'
 import { cleanSeenStore, deleteNodeRequest, editNodeRequest, learningGraphRequest, memoryFrom, memoryStatusRequest, nodeDetailRequest } from '../core/memory.js'
 import { pluginStorage } from './app'
 import { botRest, botScope, request } from './rosterActions'
@@ -65,6 +65,7 @@ export function noteSection(section: string, bot: any, note: string) {
 /** Forget every section (tests). */
 export function resetInsight() {
   loads.clear()
+  permissionQueues.clear()
   insight.set({})
 }
 
@@ -109,17 +110,39 @@ export async function turnOnWebhooks(bot: any) {
 
 export const loadPermissions = (bot: any) => loadSection('permissions', bot, async scope => permissionsFrom(await rest(readConfigRequest(scope))))
 
-/** Add or remove one entry: re-read the list, apply the one change to what
- *  is on disk now, write that list back (PUT /api/config replaces a list). */
-export async function changePermission(bot: any, kind: 'allow' | 'deny', op: 'add' | 'remove', entry: string) {
-  const scope = scopeFor(bot)
-  const fresh = permissionsFrom(await rest(readConfigRequest(scope)))
-  const current = kind === 'allow' ? fresh.allow : fresh.deny
-  if (current === null) throw new Error('This list is not in a form the override can edit. Use Hermes → Settings → Safety.')
-  const next = applyChange(current, { op, entry })
-  await rest(kind === 'allow' ? writeAllowRequest(scope, next) : writeDenyRequest(scope, next))
-  await loadPermissions(bot)
-  noteSection('permissions', bot, APPLIES_NOTE)
+/** Add or remove one entry (core/permissions.js: Hermes has no atomic
+ *  one-entry write). The change is based on the list the section shows now
+ *  (its snapshot); right before the PUT the list is read again and, when it
+ *  differs from the snapshot, nothing is written, the section reloads and the
+ *  change is refused with LIST_CHANGED. Changes to one bot run one at a time,
+ *  so an add clicked while a removal is in flight never writes the removed
+ *  entry back. */
+const permissionQueues = new Map<string, Promise<unknown>>()
+export function changePermission(bot: any, kind: 'allow' | 'deny', op: 'add' | 'remove', entry: string) {
+  const owner = rowKey(bot)
+  const shown = insight.get()[sectionKey('permissions', bot)]?.data?.[kind]
+  const snapshot: null | string[] = Array.isArray(shown) ? [...shown] : null
+  const run = async () => {
+    const scope = scopeFor(bot)
+    const fresh = permissionsFrom(await rest(readConfigRequest(scope)))
+    const current = kind === 'allow' ? fresh.allow : fresh.deny
+    if (current === null) throw new Error('This list is not in a form the override can edit. Use Hermes → Settings → Safety.')
+    if (!snapshot || !sameList(current, snapshot)) {
+      await loadPermissions(bot)
+      throw new Error(LIST_CHANGED)
+    }
+    const next = applyChange(current, { op, entry })
+    await rest(kind === 'allow' ? writeAllowRequest(scope, next) : writeDenyRequest(scope, next))
+    await loadPermissions(bot)
+    noteSection('permissions', bot, APPLIES_NOTE)
+  }
+  const result = (permissionQueues.get(owner) || Promise.resolve()).then(run)
+  const tail = result.catch(() => undefined)
+  permissionQueues.set(owner, tail)
+  void tail.then(() => {
+    if (permissionQueues.get(owner) === tail) permissionQueues.delete(owner)
+  })
+  return result
 }
 
 /** Hermes's own dry-run verdict on a command (never runs, prompts or saves);

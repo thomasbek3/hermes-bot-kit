@@ -2,7 +2,7 @@
 // (command_allowlist, approvals.deny) in plain English with the raw entry in
 // a tooltip; add (with Hermes's own dry-run verdict) and remove, written to
 // the bot's own config through stock's config REST, one change applied to
-// what is on disk now; no restart.
+// the list the user saw (refused when it changed meanwhile); no restart.
 
 import assert from 'node:assert/strict'
 import { existsSync, rmSync } from 'node:fs'
@@ -80,9 +80,10 @@ async function bundle(t) {
   return import(pathToFileURL(file).href)
 }
 
-test('actions: a change re-reads the list and keeps an entry saved meanwhile', { skip }, async t => {
+test('actions: a change re-reads the list; one saved meanwhile is kept (the change is refused, then retried)', { skip }, async t => {
   const m = await bundle(t)
   t.after(() => delete globalThis.window)
+  m.insightApi.resetInsight()
   let disk = { command_allowlist: ['recursive delete'], approvals: { mode: 'manual', deny: [] } }
   const calls = []
   globalThis.window = {
@@ -100,6 +101,8 @@ test('actions: a change re-reads the list and keeps an entry saved meanwhile', {
   await m.insightApi.loadPermissions(BOT)
   // An "Always" approval lands on disk after the panel read it.
   disk = { ...disk, command_allowlist: [...disk.command_allowlist, 'git force push'] }
+  await assert.rejects(m.insightApi.changePermission(BOT, 'allow', 'add', 'podman *'), /This list changed, reloaded — try again/)
+  assert.deepEqual(disk.command_allowlist, ['recursive delete', 'git force push'], 'nothing written; the section reloaded')
   await m.insightApi.changePermission(BOT, 'allow', 'add', 'podman *')
   assert.deepEqual(disk.command_allowlist, ['recursive delete', 'git force push', 'podman *'])
   assert.ok(calls.every(c => c.connectionId === 'home-server' && c.profile === 'scholar'), 'every call on the bot\'s own scope')

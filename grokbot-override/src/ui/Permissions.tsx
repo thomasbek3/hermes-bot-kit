@@ -35,7 +35,11 @@ const COPY: Record<Kind, { title: string; empty: string; hint: string; placehold
   }
 }
 
-function AddRow({ bot, kind, list, onDone }: { bot: any; kind: Kind; list: string[]; onDone: () => void }) {
+/** One permission change at a time for the section (insightActions also
+ *  queues them per bot): every add/remove control waits while one runs. */
+type Track = <T>(work: () => Promise<T>) => Promise<T>
+
+function AddRow({ bot, kind, list, pending, track, onDone }: { bot: any; kind: Kind; list: string[]; pending: boolean; track: Track; onDone: () => void }) {
   const [text, setText] = React.useState('')
   const [preview, setPreview] = React.useState('')
   const [checking, setChecking] = React.useState(false)
@@ -50,9 +54,10 @@ function AddRow({ bot, kind, list, onDone }: { bot: any; kind: Kind; list: strin
         event.preventDefault()
         const problem = entryProblem(list, trimmed)
         if (problem) return setError(problem)
+        if (pending) return
         setBusy(true)
         setError('')
-        changePermission(bot, kind, 'add', trimmed)
+        track(() => changePermission(bot, kind, 'add', trimmed))
           .then(onDone)
           .catch((err: any) => setError(restDetail(err)))
           .finally(() => setBusy(false))
@@ -90,7 +95,7 @@ function AddRow({ bot, kind, list, onDone }: { bot: any; kind: Kind; list: strin
         <button type="button" className="gbo-btn is-ghost is-small" disabled={busy} onClick={onDone}>
           Cancel
         </button>
-        <button type="submit" className="gbo-btn is-primary is-small" disabled={busy || !trimmed}>
+        <button type="submit" className="gbo-btn is-primary is-small" disabled={busy || pending || !trimmed}>
           {busy ? 'Adding…' : 'Add'}
         </button>
       </div>
@@ -98,7 +103,7 @@ function AddRow({ bot, kind, list, onDone }: { bot: any; kind: Kind; list: strin
   )
 }
 
-function ListBlock({ bot, kind, list }: { bot: any; kind: Kind; list: null | string[] }) {
+function ListBlock({ bot, kind, list, pending, track }: { bot: any; kind: Kind; list: null | string[]; pending: boolean; track: Track }) {
   const [adding, setAdding] = React.useState(false)
   const [error, setError] = React.useState('')
   const [removing, setRemoving] = React.useState<null | string>(null)
@@ -127,11 +132,12 @@ function ListBlock({ bot, kind, list }: { bot: any; kind: Kind; list: null | str
               className="icon-btn icon-btn--plain"
               title="Remove"
               aria-label={`Remove ${copy.label(entry)}`}
-              disabled={removing === entry}
+              disabled={pending || removing === entry}
               onClick={() => {
+                if (pending) return
                 setRemoving(entry)
                 setError('')
-                changePermission(bot, kind, 'remove', entry)
+                track(() => changePermission(bot, kind, 'remove', entry))
                   .catch((err: any) => setError(restDetail(err)))
                   .finally(() => setRemoving(null))
               }}
@@ -142,7 +148,7 @@ function ListBlock({ bot, kind, list }: { bot: any; kind: Kind; list: null | str
         </div>
       ))}
       {error ? <div className="gbo-form-error">{error}</div> : null}
-      {adding && list !== null ? <AddRow bot={bot} kind={kind} list={list} onDone={() => setAdding(false)} /> : null}
+      {adding && list !== null ? <AddRow bot={bot} kind={kind} list={list} pending={pending} track={track} onDone={() => setAdding(false)} /> : null}
     </div>
   )
 }
@@ -151,6 +157,11 @@ export function PermissionsSection({ bot }: { bot: any }) {
   const key = rowKey(bot)
   const state = useStore(insight)[sectionKey('permissions', bot)]
   const [open, toggle] = useSectionOpen('permissions')
+  const [pending, setPending] = React.useState(false)
+  const track: Track = work => {
+    setPending(true)
+    return work().finally(() => setPending(false))
+  }
   React.useEffect(() => {
     void loadPermissions(bot)
   }, [key])
@@ -161,8 +172,8 @@ export function PermissionsSection({ bot }: { bot: any }) {
       <SectionStatus state={state} missing={MANAGE_IN_HERMES} />
       {data ? (
         <>
-          <ListBlock key={`allow-${key}`} bot={bot} kind="allow" list={data.allow} />
-          <ListBlock key={`deny-${key}`} bot={bot} kind="deny" list={data.deny} />
+          <ListBlock key={`allow-${key}`} bot={bot} kind="allow" list={data.allow} pending={pending} track={track} />
+          <ListBlock key={`deny-${key}`} bot={bot} kind="deny" list={data.deny} pending={pending} track={track} />
         </>
       ) : null}
       {state?.note ? <div className="gbo-insight-note">{state.note}</div> : null}
