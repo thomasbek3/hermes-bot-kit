@@ -252,6 +252,8 @@ Not Bot Mode parity (stock Bot Mode has none of these); listed so each claim has
 | B7 | Memory entries and learned skills per bot | `GET /api/learning/graph` (`agent/learning_graph.py`), `GET/PUT/DELETE /api/learning/node` (`agent/learning_mutations.py`, `MemoryStore._mutate` under the memory tool's lock), `GET /api/memory` | Implemented | NEW marks from Hermes's fingerprints in plugin storage. Future: an "approve before use" mode. Hermes v1.0.0 already has a memory write-approval gate (`/memory pending\|approve\|reject\|approval`, `approval/write_approval.py`); surfacing it is a later batch, no agent-side plugin needed. `test/insight-6-memory.test.mjs`. |
 | B8 | Classic interface while the override is on | `hermes.desktop.agentShell.v1` (`store/shell-variant.ts`), preload `uiPreferences` (`electron/preload.ts:45-55`, `electron/ui-preferences-ipc.ts`) | Implemented | Previous value saved in plugin storage and restored on toggle off unless changed meanwhile; without the door, a one-time banner. `src/core/hostSettings.js`; `test/insight-0-host-settings.test.mjs`. |
 
+Triggers, Permissions and Memory are each keyed by the bot (`rowKey`): switching bots starts the section over, and every async answer or confirm checks that its bot is still the one shown, so a viewer, an edit, a confirm dialog or a just-created webhook secret never carries over to another bot (`src/ui/InsightSection.tsx` `keyedByBot` / `useOwner`; `test/insight-r1-bot-ownership.test.mjs`).
+
 ## Counts
 
 | Status | Count |

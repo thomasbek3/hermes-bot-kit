@@ -27,3 +27,4 @@ export function renderSection(section: string, bot: any, state: any, { open = tr
   return renderToStaticMarkup(<Section bot={bot} />)
 }
 export { app } from '../src/ui/app'
+export { setSectionOpen, TriggersSection, PermissionsSection, MemorySection }

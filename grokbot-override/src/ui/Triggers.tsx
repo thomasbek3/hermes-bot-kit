@@ -12,7 +12,7 @@ import { restDetail } from '../core/insight.js'
 import { rowKey } from '../core/roster.js'
 import { IconCopy, IconPlus } from './icons'
 import { IconBolt, IconTrash } from './iconsRoster'
-import { InsightSection, ReloadButton, SectionStatus, useSectionOpen } from './InsightSection'
+import { InsightSection, keyedByBot, ReloadButton, SectionStatus, useOwner, useSectionOpen } from './InsightSection'
 import { createTrigger, deleteTrigger, insight, loadTriggers, sectionKey, setTriggerEnabled, turnOnWebhooks } from './insightActions'
 import { Check, Confirm, Field, Select } from './kit'
 import { copyText } from './MessageActions'
@@ -35,7 +35,10 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   )
 }
 
-function CreateForm({ bot, onCreated, onCancel }: { bot: any; onCreated: (made: { secret: string; url: string; name: string }) => void; onCancel: () => void }) {
+type Made = { secret: string; url: string; name: string; owner: string }
+
+function CreateForm({ bot, onCreated, onCancel }: { bot: any; onCreated: (made: Made) => void; onCancel: () => void }) {
+  const owner = useOwner(bot)
   const [form, setForm] = React.useState(emptyTriggerForm)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
@@ -46,11 +49,13 @@ function CreateForm({ bot, onCreated, onCancel }: { bot: any; onCreated: (made: 
     setBusy(true)
     setError('')
     try {
-      onCreated(await createTrigger(bot, form))
+      const made = await createTrigger(bot, form)
+      // The secret belongs to the bot it was made for: never shown under another.
+      if (owner.isCurrent()) onCreated({ ...made, owner: owner.key })
     } catch (err: any) {
-      setError(`Failed to create: ${restDetail(err)}`)
+      if (owner.isCurrent()) setError(`Failed to create: ${restDetail(err)}`)
     } finally {
-      setBusy(false)
+      if (owner.isCurrent()) setBusy(false)
     }
   }
   return (
@@ -98,13 +103,18 @@ function CreateForm({ bot, onCreated, onCancel }: { bot: any; onCreated: (made: 
   )
 }
 
-export function TriggersSection({ bot }: { bot: any }) {
+/** Keyed by the bot (keyedByBot): nothing of one bot's (a form, a confirm,
+ *  a just-made secret) survives a switch to another. */
+export const TriggersSection = keyedByBot(TriggersBody)
+
+function TriggersBody({ bot }: { bot: any }) {
+  const owner = useOwner(bot)
   const key = rowKey(bot)
   const state = useStore(insight)[sectionKey('triggers', bot)]
   const [open, toggle] = useSectionOpen('triggers')
   const [creating, setCreating] = React.useState(false)
-  const [made, setMade] = React.useState<null | { secret: string; url: string; name: string }>(null)
-  const [removing, setRemoving] = React.useState<null | string>(null)
+  const [made, setMade] = React.useState<null | Made>(null)
+  const [removing, setRemoving] = React.useState<null | { name: string; owner: string }>(null)
   const [turningOn, setTurningOn] = React.useState(false)
   const [error, setError] = React.useState('')
   React.useEffect(() => {
@@ -118,6 +128,8 @@ export function TriggersSection({ bot }: { bot: any }) {
   const data = state?.data
   const routes: any[] = data?.routes || []
   const count = state?.status === 'error' ? null : data ? routes.length : null
+  const shownSecret = made && made.owner === key ? made : null
+  const confirming = removing && removing.owner === key ? removing : null
   return (
     <InsightSection
       id="triggers"
@@ -137,19 +149,19 @@ export function TriggersSection({ bot }: { bot: any }) {
       }
     >
       <SectionStatus state={state} missing={MANAGE_IN_HERMES} />
-      {made ? (
+      {shownSecret ? (
         <div className="gbo-insight-secret" role="status">
-          <div className="gbo-insight-secret-title">“{made.name}” is ready. Copy its signing secret now: it is shown only once.</div>
+          <div className="gbo-insight-secret-title">“{shownSecret.name}” is ready. Copy its signing secret now: it is shown only once.</div>
           <div className="gbo-insight-kv">
             <span className="gbo-insight-k">Secret</span>
-            <code className="gbo-insight-v">{made.secret}</code>
-            <CopyButton text={made.secret} label="Copy secret" />
+            <code className="gbo-insight-v">{shownSecret.secret}</code>
+            <CopyButton text={shownSecret.secret} label="Copy secret" />
           </div>
-          {made.url ? (
+          {shownSecret.url ? (
             <div className="gbo-insight-kv">
               <span className="gbo-insight-k">URL</span>
-              <code className="gbo-insight-v">{made.url}</code>
-              <CopyButton text={made.url} label="Copy URL" />
+              <code className="gbo-insight-v">{shownSecret.url}</code>
+              <CopyButton text={shownSecret.url} label="Copy URL" />
             </div>
           ) : null}
           <button type="button" className="gbo-btn is-small" onClick={() => setMade(null)}>
@@ -168,8 +180,8 @@ export function TriggersSection({ bot }: { bot: any }) {
               setTurningOn(true)
               setError('')
               turnOnWebhooks(bot)
-                .catch((err: any) => setError(`Could not turn webhooks on: ${restDetail(err)}`))
-                .finally(() => setTurningOn(false))
+                .catch((err: any) => owner.isCurrent() && setError(`Could not turn webhooks on: ${restDetail(err)}`))
+                .finally(() => owner.isCurrent() && setTurningOn(false))
             }}
           >
             {turningOn ? 'Turning on…' : 'Turn on'}
@@ -204,7 +216,7 @@ export function TriggersSection({ bot }: { bot: any }) {
           </span>
           <span className="gbo-job-actions">
             {route.url ? <CopyButton text={route.url} label={`Copy ${route.name}’s URL`} /> : null}
-            <button type="button" className="icon-btn icon-btn--plain" title="Delete" aria-label={`Delete ${route.name}`} onClick={() => setRemoving(route.name)}>
+            <button type="button" className="icon-btn icon-btn--plain" title="Delete" aria-label={`Delete ${route.name}`} onClick={() => setRemoving({ name: route.name, owner: key })}>
               <IconTrash />
             </button>
           </span>
@@ -214,22 +226,24 @@ export function TriggersSection({ bot }: { bot: any }) {
             className={`toggle gbo-switch${route.enabled ? ' is-on' : ''}`}
             aria-checked={route.enabled}
             aria-label={`${route.enabled ? 'Turn off' : 'Turn on'} ${route.name}`}
-            onClick={() => void setTriggerEnabled(bot, route.name, !route.enabled).catch((err: any) => setError(`Could not turn ${route.name} ${route.enabled ? 'off' : 'on'}: ${restDetail(err)}`))}
+            onClick={() => void setTriggerEnabled(bot, route.name, !route.enabled).catch((err: any) => owner.isCurrent() && setError(`Could not turn ${route.name} ${route.enabled ? 'off' : 'on'}: ${restDetail(err)}`))}
           >
             <span className="toggle__knob" />
           </button>
         </div>
       ))}
       <Confirm
-        open={Boolean(removing)}
-        title={`Delete the trigger “${removing || ''}”?`}
+        open={Boolean(confirming)}
+        title={`Delete the trigger “${confirming?.name || ''}”?`}
         description="Anything that still calls its URL will get an error. This can’t be undone."
         confirmLabel="Delete"
         destructive
         onClose={() => setRemoving(null)}
         onConfirm={async () => {
+          // Asked about this bot's route: never sent to another bot.
+          if (!confirming || confirming.owner !== key || !owner.isCurrent()) return
           try {
-            await deleteTrigger(bot, String(removing))
+            await deleteTrigger(bot, confirming.name)
           } catch (err: any) {
             throw new Error(restDetail(err))
           }

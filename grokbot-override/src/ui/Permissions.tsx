@@ -10,7 +10,7 @@ import { allowLabel, denyLabel, entryProblem, entryTooltip } from '../core/permi
 import { restDetail } from '../core/insight.js'
 import { rowKey } from '../core/roster.js'
 import { IconPlus, IconX } from './icons'
-import { InsightSection, ReloadButton, SectionStatus, useSectionOpen } from './InsightSection'
+import { InsightSection, keyedByBot, ReloadButton, SectionStatus, useOwner, useSectionOpen } from './InsightSection'
 import { changePermission, insight, loadPermissions, previewPermission, sectionKey } from './insightActions'
 import { useStore } from './store'
 
@@ -40,6 +40,7 @@ const COPY: Record<Kind, { title: string; empty: string; hint: string; placehold
 type Track = <T>(work: () => Promise<T>) => Promise<T>
 
 function AddRow({ bot, kind, list, pending, track, onDone }: { bot: any; kind: Kind; list: string[]; pending: boolean; track: Track; onDone: () => void }) {
+  const owner = useOwner(bot)
   const [text, setText] = React.useState('')
   const [preview, setPreview] = React.useState('')
   const [checking, setChecking] = React.useState(false)
@@ -58,9 +59,9 @@ function AddRow({ bot, kind, list, pending, track, onDone }: { bot: any; kind: K
         setBusy(true)
         setError('')
         track(() => changePermission(bot, kind, 'add', trimmed))
-          .then(onDone)
-          .catch((err: any) => setError(restDetail(err)))
-          .finally(() => setBusy(false))
+          .then(() => owner.isCurrent() && onDone())
+          .catch((err: any) => owner.isCurrent() && setError(restDetail(err)))
+          .finally(() => owner.isCurrent() && setBusy(false))
       }}
     >
       <input
@@ -86,8 +87,8 @@ function AddRow({ bot, kind, list, pending, track, onDone }: { bot: any; kind: K
           onClick={() => {
             setChecking(true)
             void previewPermission(bot, trimmed)
-              .then(line => setPreview(line || 'Hermes could not say for this bot.'))
-              .finally(() => setChecking(false))
+              .then(line => owner.isCurrent() && setPreview(line || 'Hermes could not say for this bot.'))
+              .finally(() => owner.isCurrent() && setChecking(false))
           }}
         >
           {checking ? 'Checking…' : 'Check'}
@@ -104,6 +105,7 @@ function AddRow({ bot, kind, list, pending, track, onDone }: { bot: any; kind: K
 }
 
 function ListBlock({ bot, kind, list, pending, track }: { bot: any; kind: Kind; list: null | string[]; pending: boolean; track: Track }) {
+  const owner = useOwner(bot)
   const [adding, setAdding] = React.useState(false)
   const [error, setError] = React.useState('')
   const [removing, setRemoving] = React.useState<null | string>(null)
@@ -138,8 +140,8 @@ function ListBlock({ bot, kind, list, pending, track }: { bot: any; kind: Kind; 
                 setRemoving(entry)
                 setError('')
                 track(() => changePermission(bot, kind, 'remove', entry))
-                  .catch((err: any) => setError(restDetail(err)))
-                  .finally(() => setRemoving(null))
+                  .catch((err: any) => owner.isCurrent() && setError(restDetail(err)))
+                  .finally(() => owner.isCurrent() && setRemoving(null))
               }}
             >
               <IconX />
@@ -153,14 +155,19 @@ function ListBlock({ bot, kind, list, pending, track }: { bot: any; kind: Kind; 
   )
 }
 
-export function PermissionsSection({ bot }: { bot: any }) {
+/** Keyed by the bot (keyedByBot): an add form, a preview or an error of one
+ *  bot's never shows under another. */
+export const PermissionsSection = keyedByBot(PermissionsBody)
+
+function PermissionsBody({ bot }: { bot: any }) {
+  const owner = useOwner(bot)
   const key = rowKey(bot)
   const state = useStore(insight)[sectionKey('permissions', bot)]
   const [open, toggle] = useSectionOpen('permissions')
   const [pending, setPending] = React.useState(false)
   const track: Track = work => {
     setPending(true)
-    return work().finally(() => setPending(false))
+    return work().finally(() => owner.isCurrent() && setPending(false))
   }
   React.useEffect(() => {
     void loadPermissions(bot)

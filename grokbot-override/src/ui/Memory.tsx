@@ -11,7 +11,7 @@ import { restDetail } from '../core/insight.js'
 import { rowKey } from '../core/roster.js'
 import { IconCheck, IconEdit, IconTrash } from './iconsRoster'
 import { IconSpark } from './icons'
-import { InsightSection, ReloadButton, SectionStatus, useSectionOpen } from './InsightSection'
+import { InsightSection, keyedByBot, ReloadButton, SectionStatus, useOwner, useSectionOpen } from './InsightSection'
 import { deleteMemoryNode, editMemoryEntry, insight, loadMemory, memoryNodeText, memorySeen, sectionKey, setMemorySeen } from './insightActions'
 import { Confirm } from './kit'
 import { useStore } from './store'
@@ -19,6 +19,7 @@ import { useStore } from './store'
 const MANAGE_IN_HERMES = 'This bot’s Hermes has no memory API here. Manage it in Hermes → Agent settings → Memory.'
 
 function EntryRow({ bot, entry, isNew, onKeep }: { bot: any; entry: any; isNew: boolean; onKeep: () => void }) {
+  const owner = useOwner(bot)
   const [editing, setEditing] = React.useState<null | string>(null)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
@@ -33,9 +34,9 @@ function EntryRow({ bot, entry, isNew, onKeep }: { bot: any; entry: any; isNew: 
           setBusy(true)
           setError('')
           editMemoryEntry(bot, entry.id, editing.trim())
-            .then(() => setEditing(null))
-            .catch((err: any) => setError(restDetail(err)))
-            .finally(() => setBusy(false))
+            .then(() => owner.isCurrent() && setEditing(null))
+            .catch((err: any) => owner.isCurrent() && setError(restDetail(err)))
+            .finally(() => owner.isCurrent() && setBusy(false))
         }}
       >
         <textarea className="gbo-textarea" aria-label="Edit memory entry" value={editing} onChange={event => setEditing(event.target.value)} />
@@ -76,9 +77,9 @@ function EntryRow({ bot, entry, isNew, onKeep }: { bot: any; entry: any; isNew: 
             setBusy(true)
             setError('')
             memoryNodeText(bot, entry.id)
-              .then(text => setEditing(text))
-              .catch((err: any) => setError(restDetail(err)))
-              .finally(() => setBusy(false))
+              .then(text => owner.isCurrent() && setEditing(text))
+              .catch((err: any) => owner.isCurrent() && setError(restDetail(err)))
+              .finally(() => owner.isCurrent() && setBusy(false))
           }}
         >
           <IconEdit />
@@ -95,6 +96,7 @@ function EntryRow({ bot, entry, isNew, onKeep }: { bot: any; entry: any; isNew: 
         destructive
         onClose={() => setForgetting(false)}
         onConfirm={async () => {
+          if (!owner.isCurrent()) return
           try {
             await deleteMemoryNode(bot, entry.id)
           } catch (err: any) {
@@ -107,6 +109,7 @@ function EntryRow({ bot, entry, isNew, onKeep }: { bot: any; entry: any; isNew: 
 }
 
 function SkillRow({ bot, skill }: { bot: any; skill: any }) {
+  const owner = useOwner(bot)
   const [text, setText] = React.useState<null | string>(null)
   const [archiving, setArchiving] = React.useState(false)
   const [error, setError] = React.useState('')
@@ -133,8 +136,8 @@ function SkillRow({ bot, skill }: { bot: any; skill: any }) {
               if (text !== null) return setText(null)
               setError('')
               memoryNodeText(bot, skill.id)
-                .then(setText)
-                .catch((err: any) => setError(restDetail(err)))
+                .then(body => owner.isCurrent() && setText(body))
+                .catch((err: any) => owner.isCurrent() && setError(restDetail(err)))
             }}
           >
             {text !== null ? 'Hide' : 'View'}
@@ -153,6 +156,8 @@ function SkillRow({ bot, skill }: { bot: any; skill: any }) {
         destructive
         onClose={() => setArchiving(false)}
         onConfirm={async () => {
+          // Archive only ever goes to the bot the dialog was opened for.
+          if (!owner.isCurrent()) return
           try {
             await deleteMemoryNode(bot, skill.id)
           } catch (err: any) {
@@ -164,7 +169,11 @@ function SkillRow({ bot, skill }: { bot: any; skill: any }) {
   )
 }
 
-export function MemorySection({ bot }: { bot: any }) {
+/** Keyed by the bot (keyedByBot): a viewer, an edit or a confirm opened
+ *  for one bot never carries over to another (even with the same skill id). */
+export const MemorySection = keyedByBot(MemoryBody)
+
+function MemoryBody({ bot }: { bot: any }) {
   const key = rowKey(bot)
   const state = useStore(insight)[sectionKey('memory', bot)]
   const [open, toggle] = useSectionOpen('memory')

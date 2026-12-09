@@ -64756,6 +64756,23 @@ function useSectionOpen(id) {
   });
   return [open, toggle];
 }
+function useOwner(bot) {
+  const key = rowKey(bot);
+  const live = React22.useRef({ key, mounted: false });
+  live.current.key = key;
+  React22.useEffect(() => {
+    live.current.mounted = true;
+    return () => {
+      live.current.mounted = false;
+    };
+  }, []);
+  return React22.useMemo(() => ({ key, isCurrent: () => live.current.mounted && live.current.key === key }), [key]);
+}
+function keyedByBot(Body3) {
+  return function KeyedSection({ bot }) {
+    return /* @__PURE__ */ jsx24(Body3, { bot }, rowKey(bot));
+  };
+}
 
 // src/core/permissions.js
 var GLOB = /[*?[]/;
@@ -65044,6 +65061,7 @@ function CopyButton({ text: text3, label }) {
   );
 }
 function CreateForm({ bot, onCreated, onCancel }) {
+  const owner = useOwner(bot);
   const [form, setForm] = React23.useState(emptyTriggerForm);
   const [busy, setBusy] = React23.useState(false);
   const [error, setError] = React23.useState("");
@@ -65054,11 +65072,12 @@ function CreateForm({ bot, onCreated, onCancel }) {
     setBusy(true);
     setError("");
     try {
-      onCreated(await createTrigger(bot, form));
+      const made = await createTrigger(bot, form);
+      if (owner.isCurrent()) onCreated({ ...made, owner: owner.key });
     } catch (err2) {
-      setError(`Failed to create: ${restDetail(err2)}`);
+      if (owner.isCurrent()) setError(`Failed to create: ${restDetail(err2)}`);
     } finally {
-      setBusy(false);
+      if (owner.isCurrent()) setBusy(false);
     }
   };
   return /* @__PURE__ */ jsxs23(
@@ -65087,7 +65106,9 @@ function CreateForm({ bot, onCreated, onCancel }) {
     }
   );
 }
-function TriggersSection({ bot }) {
+var TriggersSection = keyedByBot(TriggersBody);
+function TriggersBody({ bot }) {
+  const owner = useOwner(bot);
   const key = rowKey(bot);
   const state = useStore(insight)[sectionKey("triggers", bot)];
   const [open, toggle] = useSectionOpen("triggers");
@@ -65106,6 +65127,8 @@ function TriggersSection({ bot }) {
   const data = state?.data;
   const routes = data?.routes || [];
   const count = state?.status === "error" ? null : data ? routes.length : null;
+  const shownSecret = made && made.owner === key ? made : null;
+  const confirming = removing && removing.owner === key ? removing : null;
   return /* @__PURE__ */ jsxs23(
     InsightSection,
     {
@@ -65120,21 +65143,21 @@ function TriggersSection({ bot }) {
       ] }),
       children: [
         /* @__PURE__ */ jsx25(SectionStatus, { state, missing: MANAGE_IN_HERMES }),
-        made ? /* @__PURE__ */ jsxs23("div", { className: "gbo-insight-secret", role: "status", children: [
+        shownSecret ? /* @__PURE__ */ jsxs23("div", { className: "gbo-insight-secret", role: "status", children: [
           /* @__PURE__ */ jsxs23("div", { className: "gbo-insight-secret-title", children: [
             "“",
-            made.name,
+            shownSecret.name,
             "” is ready. Copy its signing secret now: it is shown only once."
           ] }),
           /* @__PURE__ */ jsxs23("div", { className: "gbo-insight-kv", children: [
             /* @__PURE__ */ jsx25("span", { className: "gbo-insight-k", children: "Secret" }),
-            /* @__PURE__ */ jsx25("code", { className: "gbo-insight-v", children: made.secret }),
-            /* @__PURE__ */ jsx25(CopyButton, { text: made.secret, label: "Copy secret" })
+            /* @__PURE__ */ jsx25("code", { className: "gbo-insight-v", children: shownSecret.secret }),
+            /* @__PURE__ */ jsx25(CopyButton, { text: shownSecret.secret, label: "Copy secret" })
           ] }),
-          made.url ? /* @__PURE__ */ jsxs23("div", { className: "gbo-insight-kv", children: [
+          shownSecret.url ? /* @__PURE__ */ jsxs23("div", { className: "gbo-insight-kv", children: [
             /* @__PURE__ */ jsx25("span", { className: "gbo-insight-k", children: "URL" }),
-            /* @__PURE__ */ jsx25("code", { className: "gbo-insight-v", children: made.url }),
-            /* @__PURE__ */ jsx25(CopyButton, { text: made.url, label: "Copy URL" })
+            /* @__PURE__ */ jsx25("code", { className: "gbo-insight-v", children: shownSecret.url }),
+            /* @__PURE__ */ jsx25(CopyButton, { text: shownSecret.url, label: "Copy URL" })
           ] }) : null,
           /* @__PURE__ */ jsx25("button", { type: "button", className: "gbo-btn is-small", onClick: () => setMade(null), children: "Done" })
         ] }) : null,
@@ -65149,7 +65172,7 @@ function TriggersSection({ bot }) {
               onClick: () => {
                 setTurningOn(true);
                 setError("");
-                turnOnWebhooks(bot).catch((err2) => setError(`Could not turn webhooks on: ${restDetail(err2)}`)).finally(() => setTurningOn(false));
+                turnOnWebhooks(bot).catch((err2) => owner.isCurrent() && setError(`Could not turn webhooks on: ${restDetail(err2)}`)).finally(() => owner.isCurrent() && setTurningOn(false));
               },
               children: turningOn ? "Turning on…" : "Turn on"
             }
@@ -65179,7 +65202,7 @@ function TriggersSection({ bot }) {
           ] }),
           /* @__PURE__ */ jsxs23("span", { className: "gbo-job-actions", children: [
             route.url ? /* @__PURE__ */ jsx25(CopyButton, { text: route.url, label: `Copy ${route.name}’s URL` }) : null,
-            /* @__PURE__ */ jsx25("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Delete", "aria-label": `Delete ${route.name}`, onClick: () => setRemoving(route.name), children: /* @__PURE__ */ jsx25(IconTrash, {}) })
+            /* @__PURE__ */ jsx25("button", { type: "button", className: "icon-btn icon-btn--plain", title: "Delete", "aria-label": `Delete ${route.name}`, onClick: () => setRemoving({ name: route.name, owner: key }), children: /* @__PURE__ */ jsx25(IconTrash, {}) })
           ] }),
           /* @__PURE__ */ jsx25(
             "button",
@@ -65189,7 +65212,7 @@ function TriggersSection({ bot }) {
               className: `toggle gbo-switch${route.enabled ? " is-on" : ""}`,
               "aria-checked": route.enabled,
               "aria-label": `${route.enabled ? "Turn off" : "Turn on"} ${route.name}`,
-              onClick: () => void setTriggerEnabled(bot, route.name, !route.enabled).catch((err2) => setError(`Could not turn ${route.name} ${route.enabled ? "off" : "on"}: ${restDetail(err2)}`)),
+              onClick: () => void setTriggerEnabled(bot, route.name, !route.enabled).catch((err2) => owner.isCurrent() && setError(`Could not turn ${route.name} ${route.enabled ? "off" : "on"}: ${restDetail(err2)}`)),
               children: /* @__PURE__ */ jsx25("span", { className: "toggle__knob" })
             }
           )
@@ -65197,15 +65220,16 @@ function TriggersSection({ bot }) {
         /* @__PURE__ */ jsx25(
           Confirm,
           {
-            open: Boolean(removing),
-            title: `Delete the trigger “${removing || ""}”?`,
+            open: Boolean(confirming),
+            title: `Delete the trigger “${confirming?.name || ""}”?`,
             description: "Anything that still calls its URL will get an error. This can’t be undone.",
             confirmLabel: "Delete",
             destructive: true,
             onClose: () => setRemoving(null),
             onConfirm: async () => {
+              if (!confirming || confirming.owner !== key || !owner.isCurrent()) return;
               try {
-                await deleteTrigger(bot, String(removing));
+                await deleteTrigger(bot, confirming.name);
               } catch (err2) {
                 throw new Error(restDetail(err2));
               }
@@ -65238,6 +65262,7 @@ var COPY2 = {
   }
 };
 function AddRow({ bot, kind, list: list2, pending, track, onDone }) {
+  const owner = useOwner(bot);
   const [text3, setText] = React24.useState("");
   const [preview, setPreview] = React24.useState("");
   const [checking, setChecking] = React24.useState(false);
@@ -65256,7 +65281,7 @@ function AddRow({ bot, kind, list: list2, pending, track, onDone }) {
         if (pending) return;
         setBusy(true);
         setError("");
-        track(() => changePermission(bot, kind, "add", trimmed)).then(onDone).catch((err2) => setError(restDetail(err2))).finally(() => setBusy(false));
+        track(() => changePermission(bot, kind, "add", trimmed)).then(() => owner.isCurrent() && onDone()).catch((err2) => owner.isCurrent() && setError(restDetail(err2))).finally(() => owner.isCurrent() && setBusy(false));
       },
       children: [
         /* @__PURE__ */ jsx26(
@@ -65289,7 +65314,7 @@ function AddRow({ bot, kind, list: list2, pending, track, onDone }) {
               title: "Ask Hermes what it does with this command today (a dry run: nothing runs or is saved)",
               onClick: () => {
                 setChecking(true);
-                void previewPermission(bot, trimmed).then((line) => setPreview(line || "Hermes could not say for this bot.")).finally(() => setChecking(false));
+                void previewPermission(bot, trimmed).then((line) => owner.isCurrent() && setPreview(line || "Hermes could not say for this bot.")).finally(() => owner.isCurrent() && setChecking(false));
               },
               children: checking ? "Checking…" : "Check"
             }
@@ -65302,6 +65327,7 @@ function AddRow({ bot, kind, list: list2, pending, track, onDone }) {
   );
 }
 function ListBlock({ bot, kind, list: list2, pending, track }) {
+  const owner = useOwner(bot);
   const [adding, setAdding] = React24.useState(false);
   const [error, setError] = React24.useState("");
   const [removing, setRemoving] = React24.useState(null);
@@ -65328,7 +65354,7 @@ function ListBlock({ bot, kind, list: list2, pending, track }) {
             if (pending) return;
             setRemoving(entry);
             setError("");
-            track(() => changePermission(bot, kind, "remove", entry)).catch((err2) => setError(restDetail(err2))).finally(() => setRemoving(null));
+            track(() => changePermission(bot, kind, "remove", entry)).catch((err2) => owner.isCurrent() && setError(restDetail(err2))).finally(() => owner.isCurrent() && setRemoving(null));
           },
           children: /* @__PURE__ */ jsx26(IconX, {})
         }
@@ -65338,14 +65364,16 @@ function ListBlock({ bot, kind, list: list2, pending, track }) {
     adding && list2 !== null ? /* @__PURE__ */ jsx26(AddRow, { bot, kind, list: list2, pending, track, onDone: () => setAdding(false) }) : null
   ] });
 }
-function PermissionsSection({ bot }) {
+var PermissionsSection = keyedByBot(PermissionsBody);
+function PermissionsBody({ bot }) {
+  const owner = useOwner(bot);
   const key = rowKey(bot);
   const state = useStore(insight)[sectionKey("permissions", bot)];
   const [open, toggle] = useSectionOpen("permissions");
   const [pending, setPending] = React24.useState(false);
   const track = (work) => {
     setPending(true);
-    return work().finally(() => setPending(false));
+    return work().finally(() => owner.isCurrent() && setPending(false));
   };
   React24.useEffect(() => {
     void loadPermissions(bot);
@@ -65367,6 +65395,7 @@ import * as React25 from "react";
 import { jsx as jsx27, jsxs as jsxs25 } from "react/jsx-runtime";
 var MANAGE_IN_HERMES3 = "This bot’s Hermes has no memory API here. Manage it in Hermes → Agent settings → Memory.";
 function EntryRow({ bot, entry, isNew, onKeep }) {
+  const owner = useOwner(bot);
   const [editing, setEditing] = React25.useState(null);
   const [busy, setBusy] = React25.useState(false);
   const [error, setError] = React25.useState("");
@@ -65381,7 +65410,7 @@ function EntryRow({ bot, entry, isNew, onKeep }) {
           if (!editing.trim()) return setError("An entry can’t be empty. Use Forget instead.");
           setBusy(true);
           setError("");
-          editMemoryEntry(bot, entry.id, editing.trim()).then(() => setEditing(null)).catch((err2) => setError(restDetail(err2))).finally(() => setBusy(false));
+          editMemoryEntry(bot, entry.id, editing.trim()).then(() => owner.isCurrent() && setEditing(null)).catch((err2) => owner.isCurrent() && setError(restDetail(err2))).finally(() => owner.isCurrent() && setBusy(false));
         },
         children: [
           /* @__PURE__ */ jsx27("textarea", { className: "gbo-textarea", "aria-label": "Edit memory entry", value: editing, onChange: (event) => setEditing(event.target.value) }),
@@ -65415,7 +65444,7 @@ function EntryRow({ bot, entry, isNew, onKeep }) {
           onClick: () => {
             setBusy(true);
             setError("");
-            memoryNodeText(bot, entry.id).then((text3) => setEditing(text3)).catch((err2) => setError(restDetail(err2))).finally(() => setBusy(false));
+            memoryNodeText(bot, entry.id).then((text3) => owner.isCurrent() && setEditing(text3)).catch((err2) => owner.isCurrent() && setError(restDetail(err2))).finally(() => owner.isCurrent() && setBusy(false));
           },
           children: /* @__PURE__ */ jsx27(IconEdit, {})
         }
@@ -65432,6 +65461,7 @@ function EntryRow({ bot, entry, isNew, onKeep }) {
         destructive: true,
         onClose: () => setForgetting(false),
         onConfirm: async () => {
+          if (!owner.isCurrent()) return;
           try {
             await deleteMemoryNode(bot, entry.id);
           } catch (err2) {
@@ -65443,6 +65473,7 @@ function EntryRow({ bot, entry, isNew, onKeep }) {
   ] });
 }
 function SkillRow({ bot, skill }) {
+  const owner = useOwner(bot);
   const [text3, setText] = React25.useState(null);
   const [archiving, setArchiving] = React25.useState(false);
   const [error, setError] = React25.useState("");
@@ -65469,7 +65500,7 @@ function SkillRow({ bot, skill }) {
             onClick: () => {
               if (text3 !== null) return setText(null);
               setError("");
-              memoryNodeText(bot, skill.id).then(setText).catch((err2) => setError(restDetail(err2)));
+              memoryNodeText(bot, skill.id).then((body) => owner.isCurrent() && setText(body)).catch((err2) => owner.isCurrent() && setError(restDetail(err2)));
             },
             children: text3 !== null ? "Hide" : "View"
           }
@@ -65488,6 +65519,7 @@ function SkillRow({ bot, skill }) {
         destructive: true,
         onClose: () => setArchiving(false),
         onConfirm: async () => {
+          if (!owner.isCurrent()) return;
           try {
             await deleteMemoryNode(bot, skill.id);
           } catch (err2) {
@@ -65498,7 +65530,8 @@ function SkillRow({ bot, skill }) {
     )
   ] });
 }
-function MemorySection({ bot }) {
+var MemorySection = keyedByBot(MemoryBody);
+function MemoryBody({ bot }) {
   const key = rowKey(bot);
   const state = useStore(insight)[sectionKey("memory", bot)];
   const [open, toggle] = useSectionOpen("memory");

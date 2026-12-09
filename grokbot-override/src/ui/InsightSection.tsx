@@ -7,6 +7,7 @@
 import * as React from 'react'
 
 import { reachLine } from '../core/insight.js'
+import { rowKey } from '../core/roster.js'
 import { IconChevronDown } from './icons'
 import { IconRefresh } from './iconsRoster'
 
@@ -85,4 +86,30 @@ export function useSectionOpen(id: string): [boolean, () => void] {
 export function setSectionOpen(id: string, open: boolean) {
   if (open) opened.add(id)
   else opened.delete(id)
+}
+
+/** The bot a section subtree belongs to (review round 1, P2). Each section
+ *  is keyed by `rowKey(bot)` (keyedByBot), so switching bots starts it over;
+ *  an async answer or a confirm checks `owner.isCurrent()` before it touches
+ *  state or writes, and is dropped when its bot is no longer the one shown. */
+export type Owner = { key: string; isCurrent: () => boolean }
+export function useOwner(bot: any): Owner {
+  const key = rowKey(bot)
+  const live = React.useRef({ key, mounted: false })
+  live.current.key = key
+  React.useEffect(() => {
+    live.current.mounted = true
+    return () => {
+      live.current.mounted = false
+    }
+  }, [])
+  return React.useMemo(() => ({ key, isCurrent: () => live.current.mounted && live.current.key === key }), [key])
+}
+
+/** A section whose whole subtree (forms, viewers, confirm dialogs, a
+ *  just-created secret) belongs to one bot: a different bot remounts it. */
+export function keyedByBot(Body: (props: { bot: any }) => React.ReactElement) {
+  return function KeyedSection({ bot }: { bot: any }) {
+    return <Body key={rowKey(bot)} bot={bot} />
+  }
 }
