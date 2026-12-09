@@ -384,6 +384,12 @@ export function applyEvent(state, event, now = Date.now()) {
     case 'subagent.complete':
       return { ...state, subagents: applySubagentEvent(state.subagents, type, payload, now) }
 
+    // The session's working folder (tui_gateway/contracts/common.py
+    // SessionLiveInfo.cwd, the `session.info` frame): an older file tool's
+    // relative path resolves against it (core/turnWork.js editedFiles).
+    case 'session.info':
+      return typeof payload.cwd === 'string' && payload.cwd && payload.cwd !== state.cwd ? { ...state, cwd: payload.cwd } : state
+
     case 'approval.cancelled': {
       const ids = Array.isArray(payload.request_ids) ? payload.request_ids.map(String) : []
       return { ...state, items: cancelApprovals(state.items, ids, String(payload.reason || 'cancelled')) }

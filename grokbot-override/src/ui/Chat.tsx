@@ -572,7 +572,8 @@ function Transcript({ state, bot, meta, onPrefill }: { state: any; bot: any; met
                 open: openFolds,
                 busy: Boolean(state.chat.busy),
                 subagents: state.chat.subagents,
-                keyPrefix: foldPrefix
+                keyPrefix: foldPrefix,
+                cwd: state.chat.cwd
               }),
               { busy: Boolean(state.chat.busy), retry: state.turnRetry }
             )
@@ -580,7 +581,7 @@ function Transcript({ state, bot, meta, onPrefill }: { state: any; bot: any; met
           newLine.id
         )
       ),
-    [items, showWork, openFolds, foldPrefix, newLine.id, state.chat.busy, state.chat.subagents, state.turnRetry]
+    [items, showWork, openFolds, foldPrefix, newLine.id, state.chat.busy, state.chat.subagents, state.chat.cwd, state.turnRetry]
   )
   const controller = useController()
   const answer = (requestId: string, choice: string) => void controller?.respondApproval(requestId, choice)

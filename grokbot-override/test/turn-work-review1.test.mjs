@@ -9,7 +9,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { applyEvent, initialChatState } from '../src/core/reducer.js'
-import { withTurnWork } from '../src/core/turnWork.js'
+import { createChatController } from '../src/core/session.js'
+import { editedFiles, withTurnWork } from '../src/core/turnWork.js'
+import { BOT, gateway } from './harness.mjs'
 
 const T0 = Date.UTC(2026, 11, 8, 9, 0, 0)
 const tool = (id, extra = {}) => ({ id, name: 'terminal', label: 'Ran a command', status: 'done', ...extra })
@@ -98,4 +100,56 @@ test('the goal fallback never hands over a child stamped with a delegation id an
   const [a, b] = helpers(chat.get().items, { busy: true, subagents: chat.get().subagents })
   assert.equal(a.stopId, 'sa-1')
   assert.equal(b.stopId, undefined)
+})
+
+// ── 2. file cards from the tool result ────────────────────────────────────
+
+const files = (items, opts = {}) => withTurnWork(items, opts).filter(item => item.kind === 'turn-files').flatMap(item => item.files.map(file => file.path))
+
+test('a file card opens the path the tool RESULT wrote, not the argument it was given', () => {
+  // tools/file_tools.py write_file_tool: resolved_path + files_modified are the absolute path written.
+  const write = tool('w1', { name: 'write_file', args: JSON.stringify({ path: 'notes.md', content: 'x' }), result: JSON.stringify({ bytes_written: 1, resolved_path: '/work/proj/notes.md', files_modified: ['/work/proj/notes.md'] }) })
+  // patch_tool: files_modified (+ resolved_path for one file); a V4A add is in files_modified too.
+  const patch = tool('w2', { name: 'patch', args: JSON.stringify({ mode: 'patch', patch: '*** Begin Patch\n*** Update File: ../elsewhere/a.py\n*** End Patch' }), result: JSON.stringify({ success: true, diff: '…', files_modified: ['/work/proj/src/a.py', '/work/proj/src/b.py'] }) })
+  assert.deepEqual(editedFiles(write), ['/work/proj/notes.md'])
+  assert.deepEqual(editedFiles(patch), ['/work/proj/src/a.py', '/work/proj/src/b.py'])
+  assert.deepEqual(files(turn('u1', [write, patch])), ['/work/proj/notes.md', '/work/proj/src/a.py', '/work/proj/src/b.py'])
+})
+
+test('no path in the result: no card, even with an absolute argument', () => {
+  const legacy = tool('w1', { name: 'write_file', args: JSON.stringify({ path: '/work/plan.md', content: 'x' }), result: '{"bytes_written": 1}' })
+  const unparsed = tool('w2', { name: 'write_file', args: JSON.stringify({ path: '/work/plan.md', content: 'x' }) })
+  assert.deepEqual(editedFiles(legacy), [])
+  assert.deepEqual(editedFiles(unparsed), [])
+  assert.deepEqual(files(turn('u1', [legacy, unparsed])), [])
+})
+
+test('a relative path in an older result resolves against the session\'s working folder, or shows no card', () => {
+  const old = tool('w1', { name: 'patch', args: JSON.stringify({ path: 'src/a.py', old_string: 'a', new_string: 'b' }), result: JSON.stringify({ success: true, files_modified: ['src/a.py', './docs/../README.md'] }) })
+  assert.deepEqual(editedFiles(old), [], 'no working folder known: no card')
+  assert.deepEqual(editedFiles(old, { cwd: '/work/proj/' }), ['/work/proj/src/a.py', '/work/proj/README.md'])
+  assert.deepEqual(files(turn('u1', [old])), [])
+  assert.deepEqual(files(turn('u1', [old]), { cwd: '/work/proj' }), ['/work/proj/src/a.py', '/work/proj/README.md'])
+})
+
+test('MEDIA: dedupe compares resolved absolute paths', () => {
+  const write = tool('w1', { name: 'write_file', args: JSON.stringify({ path: 'out/report.pdf' }), result: JSON.stringify({ resolved_path: '/work/proj/out/report.pdf' }) })
+  const items = [
+    { kind: 'user', id: 'u1', text: 'go', at: T0 },
+    { kind: 'tools', id: 'g', at: T0 + 1000, tools: [write] },
+    { kind: 'assistant', id: 'a', text: 'Here.\nMEDIA:/work/proj/./out/report.pdf', at: T0 + 2000 }
+  ]
+  assert.deepEqual(files(items, { cwd: '/work/proj' }), [], 'the same file, written two ways')
+})
+
+test('the working folder comes from Hermes: session.resume info.cwd and session.info frames', async () => {
+  let chat = initialChatState([])
+  chat = applyEvent(chat, { type: 'session.info', payload: { cwd: '/work/proj', running: false } }, T0)
+  assert.equal(chat.cwd, '/work/proj')
+  chat = applyEvent(chat, { type: 'session.info', payload: { model: 'm' } }, T0)
+  assert.equal(chat.cwd, '/work/proj', 'a frame without cwd keeps it')
+  const gw = gateway({ 'session.resume': () => ({ session_id: 'rt-1', message_count: 0, messages: [], running: false, info: { cwd: '/srv/bot' } }) })
+  const controller = createChatController(BOT, gw.deps)
+  await controller.open()
+  assert.equal(controller.get().chat.cwd, '/srv/bot')
 })

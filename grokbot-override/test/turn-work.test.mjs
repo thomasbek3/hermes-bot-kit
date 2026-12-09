@@ -182,9 +182,10 @@ test('bot-to-bot: the messaging protocol\'s terminal call becomes a "Message to"
 // ── files ─────────────────────────────────────────────────────────────────
 
 test('files a finished turn wrote become file cards, minus ones a MEDIA: line already sends', () => {
-  const write = tool('w1', { name: 'write_file', args: JSON.stringify({ path: '/work/plan.md', content: 'x' }), result: '{"bytes_written": 1}' })
-  const patch = tool('w2', { name: 'patch', args: JSON.stringify({ path: '/work/report.pdf', old_string: 'a', new_string: 'b' }) })
-  const v4a = tool('w3', { name: 'patch', args: JSON.stringify({ mode: 'patch', patch: '*** Begin Patch\n*** Update File: /work/a.py\n*** Add File: /work/b.py\n*** Delete File: /work/c.py\n*** End Patch' }) })
+  // Hermes v1.0.0 results (tools/file_tools.py): resolved_path / files_modified are absolute.
+  const write = tool('w1', { name: 'write_file', args: JSON.stringify({ path: 'plan.md', content: 'x' }), result: JSON.stringify({ bytes_written: 1, resolved_path: '/work/plan.md', files_modified: ['/work/plan.md'] }) })
+  const patch = tool('w2', { name: 'patch', args: JSON.stringify({ path: 'report.pdf', old_string: 'a', new_string: 'b' }), result: JSON.stringify({ success: true, files_modified: ['/work/report.pdf'], resolved_path: '/work/report.pdf' }) })
+  const v4a = tool('w3', { name: 'patch', args: JSON.stringify({ mode: 'patch', patch: '*** Begin Patch\n*** Update File: a.py\n*** Add File: b.py\n*** Delete File: c.py\n*** End Patch' }), result: JSON.stringify({ success: true, files_modified: ['/work/a.py'], files_created: ['/work/b.py'], files_deleted: ['/work/c.py'] }) })
   const failed = tool('w4', { name: 'write_file', args: JSON.stringify({ path: '/work/nope.md' }), result: '{"error": "Permission denied"}' })
   const errored = tool('w5', { name: 'write_file', status: 'error', args: JSON.stringify({ path: '/work/bad.md' }) })
   assert.deepEqual(editedFiles(v4a), ['/work/a.py', '/work/b.py'])

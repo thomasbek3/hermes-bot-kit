@@ -960,7 +960,10 @@ export function createChatController(bot, deps, options = {}) {
         waiting = keepCardProgress(chat.waiting, waiting)
       }
       const live = initial ? (bubbleId ? { ...emptyLive(), bubbleId } : emptyLive()) : { ...chat.live, bubbleId }
-      return { ...chat, items, busy: running, live, waiting }
+      // The session's working folder (SessionLiveInfo.cwd, the `info` of a
+      // session.resume result): for relative paths in old file-tool results.
+      const cwd = typeof snapshot?.info?.cwd === 'string' && snapshot.info.cwd ? snapshot.info.cwd : chat.cwd
+      return { ...chat, items, busy: running, live, waiting, ...(cwd ? { cwd } : {}) }
     })
     if (withHistory) {
       const freshHistory = makeFreshHistory(snapshot?.messages, {

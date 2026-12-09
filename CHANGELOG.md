@@ -21,7 +21,8 @@
   `delegation_id` so a second task with the same goal never takes over an earlier card or its
   Stop; a bot-to-bot message is a
   **Message to <bot>** card. Files a turn wrote or patched show as file cards after its reply,
-  without the ones a `MEDIA:` line already sends. `src/core/turnWork.js`, `src/ui/Work.tsx`;
+  at the absolute path the tool's result reports (never the call's own, possibly relative,
+  argument), without the ones a `MEDIA:` line already sends. `src/core/turnWork.js`, `src/ui/Work.tsx`;
   tests `grokbot-override/test/turn-work.test.mjs`.
 
 - **texting-style v2: structure when it helps.** Quick back-and-forth still reads like

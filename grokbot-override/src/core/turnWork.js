@@ -33,10 +33,11 @@
 //     per-call cancel for one terminal command, so it has no Stop.
 //
 // - **Edited files.** Files a finished turn wrote or patched (`write_file`,
-//   `patch`, `edit_file` with a path: the tools stock keeps outside its fold,
+//   `patch`, `edit_file`: the tools stock keeps outside its fold,
 //   apps/desktop/src/lib/tool-render-class.ts isFileEditTool) become file
-//   cards after the turn's reply, minus files a `MEDIA:` line in the turn
-//   already sends.
+//   cards after the turn's reply, at the absolute path the tool's RESULT
+//   reports (editedFiles), minus files a `MEDIA:` line in the turn already
+//   sends (compared as resolved absolute paths).
 
 import { extractMedia, filePath, mediaKind, mediaName } from './media.js'
 import { formatWorked, startsTurn } from './workTime.js'
@@ -353,22 +354,56 @@ export function helperTime(card, now = Date.now()) {
 
 // ── edited files ────────────────────────────────────────────────────────────
 
-const V4A_FILE_RE = /^\*\*\*\s+(?:Add|Update)\s+File:\s*(.+?)\s*$/gm
+const DRIVE_RE = /^[A-Za-z]:[\\/]/
 
-/** The paths a finished file-edit call wrote, or none. */
-export function editedFiles(tool) {
+/** `path` as an absolute path ('' when it cannot be one): a relative path is
+ *  joined to `cwd` (itself absolute), and a POSIX path's `.` / `..` parts and
+ *  doubled slashes are folded, so two spellings of one file compare equal.
+ *  A `~` path is never guessed at. A Windows drive path is kept as written. */
+export function absolutePath(path, cwd = '') {
+  let value = filePath(String(path || '').trim())
+  if (!value) return ''
+  if (DRIVE_RE.test(value)) return value
+  if (!value.startsWith('/')) {
+    const base = filePath(String(cwd || '').trim())
+    if (value.startsWith('~') || !base) return ''
+    if (DRIVE_RE.test(base)) return `${base.replace(/[\\/]+$/, '')}\\${value}`
+    if (!base.startsWith('/')) return ''
+    value = `${base}/${value}`
+  }
+  const parts = []
+  for (const part of value.split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..') parts.pop()
+    else parts.push(part)
+  }
+  return `/${parts.join('/')}`
+}
+
+/**
+ * The absolute paths a finished file-edit call wrote, taken from its RESULT
+ * (never from the call's arguments, which may be relative to a folder the
+ * Desktop does not know): `resolved_path` and `files_modified`
+ * (tools/file_tools.py write_file_tool, "Always report the ABSOLUTE path
+ * written"; patch_tool likewise, plus `files_created` from
+ * tools/file_operations_common.py PatchResult). A relative path in an older
+ * result is resolved against `cwd`, the session's working folder as Hermes
+ * reports it; without one it is dropped.
+ */
+export function editedFiles(tool, { cwd = '' } = {}) {
   if (!FILE_EDIT_TOOLS.has(String(tool?.name || '')) || tool?.status !== 'done') return []
   const result = resultObject(tool)
-  if (result && (result.success === false || (typeof result.error === 'string' && result.error.trim()))) return []
-  const args = toolArgs(tool)
+  if (!result || result.success === false || (typeof result.error === 'string' && result.error.trim())) return []
+  const raw = typeof result.resolved_path === 'string' ? [result.resolved_path] : []
+  for (const key of ['files_modified', 'files_created']) {
+    if (Array.isArray(result[key])) raw.push(...result[key].filter(path => typeof path === 'string'))
+  }
   const out = []
-  for (const key of ['path', 'file_path']) {
-    if (typeof args[key] === 'string' && args[key].trim()) out.push(args[key].trim())
+  for (const path of raw) {
+    const absolute = absolutePath(path, cwd)
+    if (absolute && !out.includes(absolute)) out.push(absolute)
   }
-  if (!out.length && typeof args.patch === 'string') {
-    for (const match of args.patch.matchAll(V4A_FILE_RE)) out.push(match[1])
-  }
-  return out.map(filePath).filter(Boolean)
+  return out
 }
 
 // ── the fold ────────────────────────────────────────────────────────────────
@@ -393,9 +428,10 @@ const isWorkNotice = item => item?.kind === 'notice' && Boolean(item.system)
  * `showWork`: the palette setting (every work row shows, no fold row).
  * `open`: the fold keys the reader opened. `busy`: the newest turn runs.
  * `subagents`: the reducer's live child records. `keyPrefix`: the chat.
+ * `cwd`: the session's working folder (for relative paths in old results).
  * Items keep their order; returns the same array when nothing changes.
  */
-export function withTurnWork(items, { showWork = false, open = new Set(), busy = false, subagents = {}, keyPrefix = '' } = {}) {
+export function withTurnWork(items, { showWork = false, open = new Set(), busy = false, subagents = {}, keyPrefix = '', cwd = '' } = {}) {
   const list = Array.isArray(items) ? items : []
   const segments = []
   let current = []
@@ -433,7 +469,7 @@ export function withTurnWork(items, { showWork = false, open = new Set(), busy =
         const made = helperCards(tool, { subagents, turnRunning: running, joined })
         if (made.length) cards.push(...made)
         else rest.push(tool)
-        for (const path of editedFiles(tool)) if (!files.includes(path)) files.push(path)
+        for (const path of editedFiles(tool, { cwd })) if (!files.includes(path)) files.push(path)
       }
       steps += rest.length
       cardsFor.set(item, { cards, rest })
@@ -479,7 +515,7 @@ export function withTurnWork(items, { showWork = false, open = new Set(), busy =
     if (files.length && !running) {
       const sent = new Set()
       for (const item of segment) {
-        if (item?.kind === 'assistant' && item.text) for (const media of extractMedia(item.text).media) sent.add(media.path)
+        if (item?.kind === 'assistant' && item.text) for (const media of extractMedia(item.text).media) sent.add(absolutePath(media.path, cwd) || media.path)
       }
       const shown = files.filter(path => !sent.has(path)).map(path => ({ path, kind: mediaKind(path), name: mediaName(path) }))
       if (shown.length) {

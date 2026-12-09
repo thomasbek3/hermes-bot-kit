@@ -44492,20 +44492,40 @@ function helperTime(card, now = Date.now()) {
   if (Number.isFinite(card.durationS) && card.durationS > 0) return formatWorked(card.durationS * 1e3);
   return "";
 }
-var V4A_FILE_RE = /^\*\*\*\s+(?:Add|Update)\s+File:\s*(.+?)\s*$/gm;
-function editedFiles(tool) {
+var DRIVE_RE = /^[A-Za-z]:[\\/]/;
+function absolutePath(path, cwd = "") {
+  let value = filePath(String(path || "").trim());
+  if (!value) return "";
+  if (DRIVE_RE.test(value)) return value;
+  if (!value.startsWith("/")) {
+    const base4 = filePath(String(cwd || "").trim());
+    if (value.startsWith("~") || !base4) return "";
+    if (DRIVE_RE.test(base4)) return `${base4.replace(/[\\/]+$/, "")}\\${value}`;
+    if (!base4.startsWith("/")) return "";
+    value = `${base4}/${value}`;
+  }
+  const parts = [];
+  for (const part of value.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") parts.pop();
+    else parts.push(part);
+  }
+  return `/${parts.join("/")}`;
+}
+function editedFiles(tool, { cwd = "" } = {}) {
   if (!FILE_EDIT_TOOLS.has(String(tool?.name || "")) || tool?.status !== "done") return [];
   const result = resultObject(tool);
-  if (result && (result.success === false || typeof result.error === "string" && result.error.trim())) return [];
-  const args = toolArgs(tool);
+  if (!result || result.success === false || typeof result.error === "string" && result.error.trim()) return [];
+  const raw = typeof result.resolved_path === "string" ? [result.resolved_path] : [];
+  for (const key of ["files_modified", "files_created"]) {
+    if (Array.isArray(result[key])) raw.push(...result[key].filter((path) => typeof path === "string"));
+  }
   const out = [];
-  for (const key of ["path", "file_path"]) {
-    if (typeof args[key] === "string" && args[key].trim()) out.push(args[key].trim());
+  for (const path of raw) {
+    const absolute = absolutePath(path, cwd);
+    if (absolute && !out.includes(absolute)) out.push(absolute);
   }
-  if (!out.length && typeof args.patch === "string") {
-    for (const match of args.patch.matchAll(V4A_FILE_RE)) out.push(match[1]);
-  }
-  return out.map(filePath).filter(Boolean);
+  return out;
 }
 function workFoldLabel({ steps, workedMs, running = false }) {
   const count = steps === 1 ? "1 step" : `${steps} steps`;
@@ -44517,7 +44537,7 @@ function turnKey(item) {
   return item ? String(item.renderKey ?? item.id ?? "") : "";
 }
 var isWorkNotice = (item) => item?.kind === "notice" && Boolean(item.system);
-function withTurnWork(items, { showWork = false, open = /* @__PURE__ */ new Set(), busy = false, subagents = {}, keyPrefix = "" } = {}) {
+function withTurnWork(items, { showWork = false, open = /* @__PURE__ */ new Set(), busy = false, subagents = {}, keyPrefix = "", cwd = "" } = {}) {
   const list = Array.isArray(items) ? items : [];
   const segments = [];
   let current = [];
@@ -44552,7 +44572,7 @@ function withTurnWork(items, { showWork = false, open = /* @__PURE__ */ new Set(
         const made = helperCards(tool, { subagents, turnRunning: running, joined });
         if (made.length) cards.push(...made);
         else rest.push(tool);
-        for (const path of editedFiles(tool)) if (!files.includes(path)) files.push(path);
+        for (const path of editedFiles(tool, { cwd })) if (!files.includes(path)) files.push(path);
       }
       steps += rest.length;
       cardsFor.set(item, { cards, rest });
@@ -44598,7 +44618,7 @@ function withTurnWork(items, { showWork = false, open = /* @__PURE__ */ new Set(
     if (files.length && !running) {
       const sent = /* @__PURE__ */ new Set();
       for (const item of segment) {
-        if (item?.kind === "assistant" && item.text) for (const media of extractMedia(item.text).media) sent.add(media.path);
+        if (item?.kind === "assistant" && item.text) for (const media of extractMedia(item.text).media) sent.add(absolutePath(media.path, cwd) || media.path);
       }
       const shown = files.filter((path) => !sent.has(path)).map((path) => ({ path, kind: mediaKind(path), name: mediaName(path) }));
       if (shown.length) {
@@ -44909,6 +44929,11 @@ function applyEvent(state, event, now = Date.now()) {
     case "subagent.tool":
     case "subagent.complete":
       return { ...state, subagents: applySubagentEvent(state.subagents, type, payload, now) };
+    // The session's working folder (tui_gateway/contracts/common.py
+    // SessionLiveInfo.cwd, the `session.info` frame): an older file tool's
+    // relative path resolves against it (core/turnWork.js editedFiles).
+    case "session.info":
+      return typeof payload.cwd === "string" && payload.cwd && payload.cwd !== state.cwd ? { ...state, cwd: payload.cwd } : state;
     case "approval.cancelled": {
       const ids = Array.isArray(payload.request_ids) ? payload.request_ids.map(String) : [];
       return { ...state, items: cancelApprovals(state.items, ids, String(payload.reason || "cancelled")) };
@@ -45760,7 +45785,8 @@ function createChatController(bot, deps, options = {}) {
         waiting = keepCardProgress(chat.waiting, waiting);
       }
       const live = initial ? bubbleId ? { ...emptyLive(), bubbleId } : emptyLive() : { ...chat.live, bubbleId };
-      return { ...chat, items, busy: running, live, waiting };
+      const cwd = typeof snapshot?.info?.cwd === "string" && snapshot.info.cwd ? snapshot.info.cwd : chat.cwd;
+      return { ...chat, items, busy: running, live, waiting, ...cwd ? { cwd } : {} };
     });
     if (withHistory) {
       const freshHistory = makeFreshHistory(snapshot?.messages, {
@@ -65316,7 +65342,8 @@ function Transcript({ state, bot, meta, onPrefill }) {
               open: openFolds,
               busy: Boolean(state.chat.busy),
               subagents: state.chat.subagents,
-              keyPrefix: foldPrefix
+              keyPrefix: foldPrefix,
+              cwd: state.chat.cwd
             }),
             { busy: Boolean(state.chat.busy), retry: state.turnRetry }
           )
@@ -65324,7 +65351,7 @@ function Transcript({ state, bot, meta, onPrefill }) {
         newLine.id
       )
     ),
-    [items, showWork, openFolds, foldPrefix, newLine.id, state.chat.busy, state.chat.subagents, state.turnRetry]
+    [items, showWork, openFolds, foldPrefix, newLine.id, state.chat.busy, state.chat.subagents, state.chat.cwd, state.turnRetry]
   );
   const controller2 = useController();
   const answer = (requestId, choice) => void controller2?.respondApproval(requestId, choice);

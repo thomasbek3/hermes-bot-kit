@@ -181,9 +181,15 @@ avatar and what was said; sent in the background it has no reply yet (the reply 
 line), and it has no Stop (Hermes offers no cancel for one call). Incoming "Message from 🤖" turns stay user
 bubbles. `src/core/turnWork.js`, `src/ui/Work.tsx`; tests `test/turn-work.test.mjs`.
 
-Beyond stock: **edited-file cards**. Files a finished turn wrote or patched (`write_file`, `patch`, `edit_file`
-with a `path`, or the `*** Add/Update File:` lines of a V4A patch; failed calls skipped) show as the same file
-cards a `MEDIA:` line gets, after the turn's reply, without the files a `MEDIA:` line in that turn already sends.
+Beyond stock: **edited-file cards**. Files a finished turn wrote or patched (`write_file`, `patch`, `edit_file`;
+failed calls skipped) show as the same file cards a `MEDIA:` line gets, after the turn's reply. The path comes
+from the tool's successful RESULT, never from the call's arguments (which can be relative to a folder the Desktop
+does not know): `resolved_path` and `files_modified` (`tools/file_tools.py` `write_file_tool` and `patch_tool`,
+"report the ABSOLUTE path written"), plus a patch's `files_created` (`tools/file_operations_common.py`
+`PatchResult`). A relative path in an older result is resolved against the session's working folder as Hermes
+reports it (`session.resume` `info.cwd`, the `session.info` frame; `SessionLiveInfo.cwd`); with none known it
+gets no card. Files a `MEDIA:` line in that turn already sends are left out, compared as resolved absolute paths
+(`test/turn-work-review1.test.mjs`).
 Stock keeps those calls outside its fold as diff rows (`lib/tool-render-class.ts` `isFileEditTool`); the diff is
 still in the tool row. `src/core/turnWork.js`; tests `test/turn-work.test.mjs`.
 
