@@ -44305,38 +44305,72 @@ function helperState(status) {
   if (["queued", "running", "waiting_to_resume", "started"].includes(value)) return "working";
   return "";
 }
+function storedRow(row) {
+  const refused = Boolean(row.route && typeof row.route === "object" && row.route.refused === true);
+  return {
+    state: helperState(row.status) || (row.error || refused ? "failed" : ""),
+    summary: typeof row.summary === "string" && row.summary.trim() ? row.summary.trim() : typeof row.error === "string" ? row.error.trim() : "",
+    ...Number.isFinite(row.duration_seconds) ? { durationS: row.duration_seconds } : {},
+    ...refused ? { refused: true } : {}
+  };
+}
 function delegateResults(tool) {
   const result = resultObject(tool);
   const out = /* @__PURE__ */ new Map();
   const subagentIds = /* @__PURE__ */ new Map();
   const unitIds = /* @__PURE__ */ new Map();
-  if (!result) return { byIndex: out, background: false, error: "", delegationId: "", subagentIds, unitIds };
+  const ambiguous = /* @__PURE__ */ new Set();
+  if (!result) return { byIndex: out, background: false, error: "", delegationId: "", subagentIds, unitIds, ambiguous };
+  const taskCount = delegateTasks(tool).length;
   const rows = Array.isArray(result.results) ? result.results : [];
   rows.forEach((row, i) => {
     if (!row || typeof row !== "object") return;
     const index = Number.isInteger(row.task_index) ? row.task_index : i;
-    out.set(index, {
-      state: helperState(row.status) || (row.error ? "failed" : ""),
-      summary: typeof row.summary === "string" ? row.summary.trim() : typeof row.error === "string" ? row.error.trim() : "",
-      ...Number.isFinite(row.duration_seconds) ? { durationS: row.duration_seconds } : {}
-    });
+    out.set(index, storedRow(row));
     if (typeof row.subagent_id === "string" && row.subagent_id) subagentIds.set(index, row.subagent_id);
   });
-  if (Array.isArray(result.subagent_ids)) {
-    result.subagent_ids.forEach((id, index) => {
-      if (typeof id === "string" && id && !subagentIds.has(index)) subagentIds.set(index, id);
-    });
+  let malformed = false;
+  const refused = /* @__PURE__ */ new Set();
+  if (Array.isArray(result.refused)) {
+    for (const entry of result.refused) {
+      const index = entry && typeof entry === "object" ? entry.task_index : void 0;
+      if (!Number.isInteger(index) || index < 0 || index >= taskCount || refused.has(index)) {
+        malformed = true;
+        continue;
+      }
+      refused.add(index);
+      out.set(index, { ...storedRow({ ...entry, route: { ...entry.route || {}, refused: true } }), state: "failed" });
+    }
   }
+  for (const [index, row] of out) if (row.refused) refused.add(index);
   if (Array.isArray(result.units)) {
     for (const unit of result.units) {
       if (!unit || typeof unit.delegation_id !== "string" || !unit.delegation_id || !Array.isArray(unit.task_indexes)) continue;
-      for (const index of unit.task_indexes) if (Number.isInteger(index)) unitIds.set(index, unit.delegation_id);
+      for (const index of unit.task_indexes) {
+        if (!Number.isInteger(index)) continue;
+        if (refused.has(index)) malformed = true;
+        else unitIds.set(index, unit.delegation_id);
+      }
     }
+  }
+  const runnable = [];
+  for (let index = 0; index < taskCount; index++) if (!refused.has(index)) runnable.push(index);
+  if (Array.isArray(result.subagent_ids)) {
+    const ids = result.subagent_ids;
+    const count = Number.isInteger(result.count) ? result.count : ids.length;
+    if (!malformed && ids.length === runnable.length && count === runnable.length) {
+      ids.forEach((id, k) => {
+        if (typeof id === "string" && id && !subagentIds.has(runnable[k])) subagentIds.set(runnable[k], id);
+      });
+    } else malformed = true;
+  }
+  if (malformed) {
+    for (const index of runnable) if (!subagentIds.has(index)) ambiguous.add(index);
   }
   const delegationId = typeof result.delegation_id === "string" ? result.delegation_id : "";
   const background = !rows.length && Boolean(result.delegation_id || result.background || result.status === "dispatched");
   const error = !rows.length && typeof result.error === "string" ? result.error.trim() : "";
-  return { byIndex: out, background, error, delegationId, subagentIds, unitIds };
+  return { byIndex: out, background, error, delegationId, subagentIds, unitIds, ambiguous };
 }
 function pastRun(record) {
   return {
@@ -44392,13 +44426,17 @@ function delegateCards(tools) {
     const results = delegateResults(tool);
     const resumed = action === "continue" && typeof toolArgs(tool).subagent_id === "string" ? toolArgs(tool).subagent_id.trim() : "";
     for (const task of delegateTasks(tool)) {
+      const stored = results.byIndex.get(task.index);
       cards.push({
         key: `${tool.id}:${task.index}`,
         tool,
         task,
         subagentId: results.subagentIds.get(task.index) || resumed,
         delegationId: results.unitIds.get(task.index) || results.delegationId,
-        settled: Boolean(results.byIndex.get(task.index)?.state)
+        settled: Boolean(stored?.state),
+        // No child of its own to show (refused), or none that can be named
+        // for sure (ambiguous): it never joins a live run.
+        unjoinable: Boolean(stored?.refused) || results.ambiguous.has(task.index)
       });
     }
   }
@@ -44427,7 +44465,7 @@ function joinHelpers(tools, subagents) {
   const joined = /* @__PURE__ */ new Map();
   const taken = /* @__PURE__ */ new Set();
   for (const card of cards) {
-    if (!card.subagentId && !card.delegationId) continue;
+    if (card.unjoinable || !card.subagentId && !card.delegationId) continue;
     const run = identityRun(card, records);
     if (run) {
       joined.set(card.key, run);
@@ -44437,7 +44475,7 @@ function joinHelpers(tools, subagents) {
   const owned = cards.map((card) => card.delegationId).filter(Boolean);
   const byGoal = /* @__PURE__ */ new Map();
   for (const card of cards) {
-    if (card.subagentId || card.delegationId || card.settled) continue;
+    if (card.unjoinable || card.subagentId || card.delegationId || card.settled) continue;
     byGoal.set(card.task.goal, [...byGoal.get(card.task.goal) || [], card]);
   }
   for (const [goal, group] of byGoal) {

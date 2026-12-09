@@ -175,7 +175,7 @@ keeps them; after a reload the card reads the tool's stored result (`agent/subag
 fields, as stock's delegate card joins them (`delegate-model.ts` `mergeDelegateRows`): the frame's `subagent_id`
 against the result's `results[].subagent_id` / the dispatch handle's `subagent_ids`, and its `delegation_id`
 (`agent/subagents/progress.py` `_identity_kwargs`) against the result's `delegation_id` (or a unit's
-`units[].delegation_id`); a child stamped with a delegation id a card owns is never another card's. The goal
+`units[].delegation_id`); a child stamped with a delegation id a card owns is never another card's. A task its backend refused (`agent/subagents/routes.py` `refused_entry`, `route.refused`) has no child: the dispatch handle's `subagent_ids` lists the built children only, in task order, with the refusals under `refused` (`agent/subagents/batch.py` `_dispatched_payload`), so the ids map onto the task indexes left after the refused ones; the refused task is a **Failed** card with the refusal reason and no Stop. When the ids, `count`, `refused` and `units` do not add up, the cards they would name get no live status and no Stop. The goal
 text is only a fallback for old results without ids, and only when exactly one card for that goal has neither an
 id nor a settled result; otherwise no card gets live status or Stop, so starting a second task with the same goal
 never flips the earlier card back to Working (`test/turn-work-review1.test.mjs`). A continued child keeps its

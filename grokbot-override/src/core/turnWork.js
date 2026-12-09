@@ -133,6 +133,18 @@ export function helperState(status) {
   return ''
 }
 
+/** A result entry as the card reads it: `{ state, summary, durationS }`
+ *  (`refused`: its backend refused the task, no child ran). */
+function storedRow(row) {
+  const refused = Boolean(row.route && typeof row.route === 'object' && row.route.refused === true)
+  return {
+    state: helperState(row.status) || (row.error || refused ? 'failed' : ''),
+    summary: typeof row.summary === 'string' && row.summary.trim() ? row.summary.trim() : typeof row.error === 'string' ? row.error.trim() : '',
+    ...(Number.isFinite(row.duration_seconds) ? { durationS: row.duration_seconds } : {}),
+    ...(refused ? { refused: true } : {})
+  }
+}
+
 /** Per task index, what the stored result says: `{ state, summary, durationS }`;
  *  `background` when the call only started a background delegation. Also the
  *  identity Hermes gives the call's children: `delegationId` (the settled
@@ -140,39 +152,76 @@ export function helperState(status) {
  *  `combined["delegation_id"]` / `_dispatched_payload`), per index the unit's
  *  own id when one call was split into units (`units[].delegation_id`,
  *  `task_indexes`) and the child's `subagent_id` (`results[].subagent_id`,
- *  batch.py `entry["subagent_id"]`; the handle's `subagent_ids`). */
+ *  batch.py `entry["subagent_id"]`; the handle's `subagent_ids`).
+ *
+ *  A task its backend refused has no child (agent/subagents/spawn.py
+ *  `_build_children` skips it; its entry is routes.py `refused_entry`:
+ *  `{task_index, status: "error", error, route: {refused: true}}`). A joined
+ *  result lists it among `results`; the dispatch handle lists it under
+ *  `refused` and its `subagent_ids` holds the RUNNABLE children only, in task
+ *  order (batch.py `_dispatched_payload`: `sids` over `batch.children`), so
+ *  the ids map onto the task indexes left after the refused ones. When that
+ *  cannot be done exactly (a malformed refusal, a count that does not add
+ *  up), the indexes that needed it are `ambiguous`: no live status, no Stop. */
 export function delegateResults(tool) {
   const result = resultObject(tool)
   const out = new Map()
   const subagentIds = new Map()
   const unitIds = new Map()
-  if (!result) return { byIndex: out, background: false, error: '', delegationId: '', subagentIds, unitIds }
+  const ambiguous = new Set()
+  if (!result) return { byIndex: out, background: false, error: '', delegationId: '', subagentIds, unitIds, ambiguous }
+  const taskCount = delegateTasks(tool).length
   const rows = Array.isArray(result.results) ? result.results : []
   rows.forEach((row, i) => {
     if (!row || typeof row !== 'object') return
     const index = Number.isInteger(row.task_index) ? row.task_index : i
-    out.set(index, {
-      state: helperState(row.status) || (row.error ? 'failed' : ''),
-      summary: typeof row.summary === 'string' ? row.summary.trim() : typeof row.error === 'string' ? row.error.trim() : '',
-      ...(Number.isFinite(row.duration_seconds) ? { durationS: row.duration_seconds } : {})
-    })
+    out.set(index, storedRow(row))
     if (typeof row.subagent_id === 'string' && row.subagent_id) subagentIds.set(index, row.subagent_id)
   })
-  if (Array.isArray(result.subagent_ids)) {
-    result.subagent_ids.forEach((id, index) => {
-      if (typeof id === 'string' && id && !subagentIds.has(index)) subagentIds.set(index, id)
-    })
+  // Refused tasks of a background call (the handle's `refused`).
+  let malformed = false
+  const refused = new Set()
+  if (Array.isArray(result.refused)) {
+    for (const entry of result.refused) {
+      const index = entry && typeof entry === 'object' ? entry.task_index : undefined
+      if (!Number.isInteger(index) || index < 0 || index >= taskCount || refused.has(index)) {
+        malformed = true
+        continue
+      }
+      refused.add(index)
+      out.set(index, { ...storedRow({ ...entry, route: { ...(entry.route || {}), refused: true } }), state: 'failed' })
+    }
   }
+  for (const [index, row] of out) if (row.refused) refused.add(index)
   if (Array.isArray(result.units)) {
     for (const unit of result.units) {
       if (!unit || typeof unit.delegation_id !== 'string' || !unit.delegation_id || !Array.isArray(unit.task_indexes)) continue
-      for (const index of unit.task_indexes) if (Number.isInteger(index)) unitIds.set(index, unit.delegation_id)
+      for (const index of unit.task_indexes) {
+        if (!Number.isInteger(index)) continue
+        // A unit only runs built children (batch.py `_units_of` over
+        // `batch.children`): one listing a refused task contradicts the
+        // refusal, so no index can be trusted.
+        if (refused.has(index)) malformed = true
+        else unitIds.set(index, unit.delegation_id)
+      }
     }
   }
+  const runnable = []
+  for (let index = 0; index < taskCount; index++) if (!refused.has(index)) runnable.push(index)
+  if (Array.isArray(result.subagent_ids)) {
+    const ids = result.subagent_ids
+    const count = Number.isInteger(result.count) ? result.count : ids.length
+    if (!malformed && ids.length === runnable.length && count === runnable.length) {
+      ids.forEach((id, k) => {
+        if (typeof id === 'string' && id && !subagentIds.has(runnable[k])) subagentIds.set(runnable[k], id)
+      })
+    } else malformed = true
+  }
+  if (malformed) for (const index of runnable) if (!subagentIds.has(index)) ambiguous.add(index)
   const delegationId = typeof result.delegation_id === 'string' ? result.delegation_id : ''
   const background = !rows.length && Boolean(result.delegation_id || result.background || result.status === 'dispatched')
   const error = !rows.length && typeof result.error === 'string' ? result.error.trim() : ''
-  return { byIndex: out, background, error, delegationId, subagentIds, unitIds }
+  return { byIndex: out, background, error, delegationId, subagentIds, unitIds, ambiguous }
 }
 
 /** A finished run of a child, as kept for its own card. */
@@ -259,13 +308,17 @@ function delegateCards(tools) {
     // A continue runs the same child again: its subagent_id is in the call.
     const resumed = action === 'continue' && typeof toolArgs(tool).subagent_id === 'string' ? toolArgs(tool).subagent_id.trim() : ''
     for (const task of delegateTasks(tool)) {
+      const stored = results.byIndex.get(task.index)
       cards.push({
         key: `${tool.id}:${task.index}`,
         tool,
         task,
         subagentId: results.subagentIds.get(task.index) || resumed,
         delegationId: results.unitIds.get(task.index) || results.delegationId,
-        settled: Boolean(results.byIndex.get(task.index)?.state)
+        settled: Boolean(stored?.state),
+        // No child of its own to show (refused), or none that can be named
+        // for sure (ambiguous): it never joins a live run.
+        unjoinable: Boolean(stored?.refused) || results.ambiguous.has(task.index)
       })
     }
   }
@@ -316,7 +369,7 @@ export function joinHelpers(tools, subagents) {
   const joined = new Map()
   const taken = new Set()
   for (const card of cards) {
-    if (!card.subagentId && !card.delegationId) continue
+    if (card.unjoinable || (!card.subagentId && !card.delegationId)) continue
     const run = identityRun(card, records)
     if (run) {
       joined.set(card.key, run)
@@ -326,7 +379,7 @@ export function joinHelpers(tools, subagents) {
   const owned = cards.map(card => card.delegationId).filter(Boolean)
   const byGoal = new Map()
   for (const card of cards) {
-    if (card.subagentId || card.delegationId || card.settled) continue
+    if (card.unjoinable || card.subagentId || card.delegationId || card.settled) continue
     byGoal.set(card.task.goal, [...(byGoal.get(card.task.goal) || []), card])
   }
   for (const [goal, group] of byGoal) {

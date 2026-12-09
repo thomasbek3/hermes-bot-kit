@@ -20,7 +20,8 @@
   calls stay ordinary tool rows with their output), from Hermes's `subagent.*` frames
   live and the `delegate_task` result after a reload, joined by Hermes's `subagent_id` /
   `delegation_id` so a second task with the same goal never takes over an earlier card or its
-  Stop, and a continued helper shows its new run (Working, Stop, then its new answer) while the
+  Stop, a task its backend refused is a Failed card with the reason (its running siblings keep
+  their own Stop), and a continued helper shows its new run (Working, Stop, then its new answer) while the
   earlier card keeps the first one; a bot-to-bot message is a
   **Message to <bot>** card. Files a turn wrote or patched show as file cards after its reply,
   at the absolute path the tool's result reports (never the call's own, possibly relative,
