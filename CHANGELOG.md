@@ -16,7 +16,10 @@
   Review round 1: a permission change is refused when the list changed since you looked (so a removal is never
   undone), each section starts over when you switch bots (no viewer, confirm or webhook secret carries over),
   a trigger name already in use is refused, quick on/off toggles always end with your interface setting back,
-  and Memory's NEW marks update on every look. `grokbot-override/test/insight-*.test.mjs`.
+  and Memory's NEW marks update on every look. Review round 2: toggling in several windows always ends with
+  your interface setting back (one shared record, cleared only after the restore lands), a Memory reload never
+  throws away an edit you have open (a memory that changed or was removed keeps your text, with Save as new or
+  Discard), and saving an edit no longer clears NEW on other entries. `grokbot-override/test/insight-*.test.mjs`.
 
 - **Auto-update survives GitHub's API limit.** The nightly check asked only the GitHub API, whose
   60 anonymous calls an hour are shared by every machine on one home IP, so a busy night meant a

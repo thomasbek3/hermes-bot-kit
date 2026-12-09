@@ -150,7 +150,8 @@ above: the redesign adds a navy frame and a global menu around the override.
   them a key there.
 - Turning the override **on** switches Hermes's *Redesigned interface* off (the Grokbot look needs the classic
   one), live, through Hermes's own shared preference; turning it **off** puts back what you had, unless you
-  changed that setting yourself in between. A Hermes that gives plugins no way to do this gets a one-time
+  changed that setting yourself in between. This holds across several Hermes windows: they share one record
+  of what you had, and it is cleared only once your setting is back. A Hermes that gives plugins no way to do this gets a one-time
   banner with **Open Appearance** instead.
 - **Your bubbles** render markdown (bold, italics, lists, `>` quotes, code) through the same safe renderer as
   the bot's replies, keeping your line breaks and the bubble's colours; a path you type stays plain text.
@@ -172,7 +173,10 @@ above: the redesign adds a navy frame and a global menu around the override.
   - **Memory**: what the bot keeps *about the work* and *about you* as plain sentences, marked **NEW** since
     you last opened the section (the override stores only Hermes's fingerprints, never the text); **Keep** ✓,
     **Edit**, **Forget**; and the skills it learned with **View** and **Archive** (restorable with
-    `hermes curator restore`). A bot that also uses an external memory provider names it.
+    `hermes curator restore`). A bot that also uses an external memory provider names it. An edit you have
+    open survives a reload; if that memory changed or was removed meanwhile, your text stays with **Save as
+    new…** (puts “Please remember this: …” in the bot's message box for you to send; Hermes has no direct add)
+    or **Discard**. Saving an edit clears NEW only on that entry.
 - **Grokbot Override: self-check (read-only)**: reads the roster, one bot's Bot Chat registry and history
   tail, and its cron list, then writes counts (never message text) to the plugin's data folder as
   `self-check.json`. Its `contract` block probes every private Hermes detail the override relies on
