@@ -172,6 +172,9 @@
    "focusOpenWorkspaceSession": [
     "Grokbot Override"
    ],
+   "navigate": [
+    "Grokbot Override"
+   ],
    "newChat": [
     "Grokbot Override"
    ],
@@ -738,6 +741,9 @@
     "Computer viewer"
    ],
    "requestMicrophoneAccess": [
+    "Grokbot Override"
+   ],
+   "uiPreferences": [
     "Grokbot Override"
    ]
   },

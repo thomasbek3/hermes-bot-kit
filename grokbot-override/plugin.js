@@ -49252,6 +49252,96 @@ function desktopBridge() {
   }
 }
 
+// src/core/hostSettings.js
+var SHELL_KEY = "hermes.desktop.agentShell.v1";
+var HOST_SETTINGS_KEY = "hostSettings";
+var BANNER_KEY = "hostSettingsBanner";
+var APPEARANCE_PATH = "/settings?tab=config:appearance";
+var NEEDED_SETTINGS = Object.freeze([{ key: SHELL_KEY, value: "false", label: "Redesigned interface off (Settings → Appearance)" }]);
+function capability(bridge) {
+  const prefs = bridge?.uiPreferences;
+  return prefs && typeof prefs.read === "function" && typeof prefs.write === "function" ? prefs : null;
+}
+function cleanRecord(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [key, entry] of Object.entries(raw)) {
+    if (!entry || typeof entry !== "object") continue;
+    const previous = typeof entry.previous === "string" ? entry.previous : null;
+    if (typeof entry.applied === "string") out[key] = { previous, applied: entry.applied };
+  }
+  return out;
+}
+var valueOf = (snapshot, key) => {
+  const value = snapshot?.values?.[key];
+  return typeof value === "string" ? value : null;
+};
+async function applyHostSettings({ bridge, storage, needed = NEEDED_SETTINGS }) {
+  const prefs = capability(bridge);
+  if (!prefs) return { status: "unsupported", keys: [] };
+  let snapshot;
+  try {
+    snapshot = await prefs.read();
+  } catch {
+    return { status: "failed", keys: [] };
+  }
+  if (!snapshot?.exists) return { status: "unsupported", keys: [] };
+  const record = cleanRecord(storage.get(HOST_SETTINGS_KEY, {}));
+  const values = {};
+  const next = { ...record };
+  for (const need of needed) {
+    if (record[need.key]) continue;
+    const current = valueOf(snapshot, need.key);
+    if (current === need.value) continue;
+    next[need.key] = { previous: current, applied: need.value };
+    values[need.key] = need.value;
+  }
+  const keys2 = Object.keys(values);
+  if (!keys2.length) return { status: "already", keys: keys2 };
+  storage.set(HOST_SETTINGS_KEY, next);
+  try {
+    await prefs.write({ values });
+    return { status: "applied", keys: keys2 };
+  } catch {
+    storage.set(HOST_SETTINGS_KEY, record);
+    return { status: "failed", keys: [] };
+  }
+}
+async function restoreHostSettings({ bridge, storage }) {
+  const record = cleanRecord(storage.get(HOST_SETTINGS_KEY, {}));
+  const entries = Object.entries(record);
+  if (!entries.length) return { status: "nothing", restored: [], kept: [] };
+  const prefs = capability(bridge);
+  if (!prefs) return { status: "unsupported", restored: [], kept: [] };
+  let snapshot;
+  try {
+    snapshot = await prefs.read();
+  } catch {
+    return { status: "failed", restored: [], kept: [] };
+  }
+  const values = {};
+  const kept = [];
+  for (const [key, entry] of entries) {
+    if (valueOf(snapshot, key) === entry.applied) values[key] = entry.previous;
+    else kept.push(key);
+  }
+  const restored = Object.keys(values);
+  try {
+    if (restored.length) await prefs.write({ values });
+  } catch {
+    return { status: "failed", restored: [], kept };
+  }
+  storage.set(HOST_SETTINGS_KEY, {});
+  return { status: restored.length ? "restored" : "nothing", restored, kept };
+}
+function redesignOnScreen(doc) {
+  try {
+    return doc?.documentElement?.dataset?.shell === "portal";
+  } catch {
+    return false;
+  }
+}
+
 // src/core/gatewayMeta.js
 var GATEWAY_META_STORAGE_KEY = "botMetaCache";
 var GATEWAY_META_MAX = 200;
@@ -53853,6 +53943,9 @@ var DEFAULT_ON = true;
 var app = {
   ctx: null,
   enabled: createStore(false),
+  // Batch 43 item 0: the one-time "turn the redesigned interface off" banner,
+  // shown only when this shell has no ui-preferences door for the plugin.
+  hostBanner: createStore(false),
   roster: createStore({
     rows: [],
     sources: [],
@@ -55322,6 +55415,34 @@ function setEnabled(value) {
   app.enabled.set(next);
   if (next) enable();
   else disable();
+  void syncHostSettings(next);
+}
+var hostStorage = { get: storageGet, set: storageSet2 };
+async function syncHostSettings(on) {
+  if (isSecondaryWindow()) return;
+  try {
+    if (!on) {
+      app.hostBanner.set(false);
+      await restoreHostSettings({ bridge: desktopBridge(), storage: hostStorage });
+      return;
+    }
+    const result = await applyHostSettings({ bridge: desktopBridge(), storage: hostStorage });
+    const doc = typeof document === "undefined" ? null : document;
+    if (result.status === "unsupported" && redesignOnScreen(doc) && !storageGet(BANNER_KEY, false)) app.hostBanner.set(true);
+  } catch {
+  }
+}
+function openAppearanceSettings() {
+  dismissHostBanner();
+  try {
+    if (typeof host2?.navigate === "function") host2.navigate(APPEARANCE_PATH);
+    else openSettings();
+  } catch {
+  }
+}
+function dismissHostBanner() {
+  storageSet2(BANNER_KEY, true);
+  app.hostBanner.set(false);
 }
 function startShowWork() {
   const { value, write } = loadShowWork(
@@ -55379,6 +55500,7 @@ function start(ctx) {
   const on = storageGet("enabled", DEFAULT_ON) !== false && !isSecondaryWindow();
   app.enabled.set(on);
   if (on) enable();
+  if (on) void syncHostSettings(true);
 }
 function stop() {
   disable();
@@ -67333,6 +67455,16 @@ function usePointerMode(ref) {
     };
   }, [ref]);
 }
+function HostSettingsBanner() {
+  const show = useStore(app.hostBanner);
+  if (!show) return null;
+  return /* @__PURE__ */ jsxs33("div", { className: "gbo-source-retry gbo-host-banner", role: "status", children: [
+    /* @__PURE__ */ jsx36(IconWarn, {}),
+    /* @__PURE__ */ jsx36("span", { children: "Grokbot looks right with Hermes’s classic interface: turn “Redesigned interface” off in Appearance." }),
+    /* @__PURE__ */ jsx36("button", { type: "button", className: "gbo-link-btn", onClick: openAppearanceSettings, children: "Open Appearance" }),
+    /* @__PURE__ */ jsx36("button", { type: "button", className: "gbo-link-btn", onClick: dismissHostBanner, children: "Dismiss" })
+  ] });
+}
 function RosterPane() {
   useStore(app.roster);
   const query = useStore(app.query);
@@ -67471,6 +67603,7 @@ function RosterPane() {
       /* @__PURE__ */ jsx36("span", { children: unreachable2.length === 1 ? `${unreachable2[0].label || unreachable2[0].connectionId} is not reachable` : `${unreachable2.length} connections are not reachable` }),
       /* @__PURE__ */ jsx36("button", { type: "button", className: "gbo-link-btn", disabled: retrying, onClick: () => void retrySources(), children: retrying ? "Retrying…" : "Retry" })
     ] }) : null,
+    /* @__PURE__ */ jsx36(HostSettingsBanner, {}),
     /* @__PURE__ */ jsxs33(
       OverlayScroll,
       {
@@ -67661,6 +67794,7 @@ var CONTRACT = Object.freeze([
   { id: "bridge.readFileDataUrl", kind: "bridge", target: "readFileDataUrl", used: "app.ts: local media reads (falls back to api)", required: false },
   { id: "bridge.getMachineProfile", kind: "bridge", target: "getMachineProfile", used: "app.ts: the user's name for the roster", required: false },
   { id: "bridge.openExternal", kind: "bridge", target: "openExternal", used: "slackActions.ts openExternalLink: Add to Slack, and a source link the SDK's ctx.os.openExternal refused (SourceLink.tsx; falls back to window.open)", required: false },
+  { id: "bridge.uiPreferences", kind: "bridge", target: "uiPreferences", used: "app.ts syncHostSettings (core/hostSettings.js): the classic interface while the override is on, restored when it is off; absent → a one-time banner", required: false },
   { id: "bridge.requestMicrophoneAccess", kind: "bridge", target: "requestMicrophoneAccess", used: "Voice.tsx: the microphone prompt", required: false },
   // Gateway events.
   ...CONTRACT_EVENTS.map((name) => ({ id: `event.${name}`, kind: "event", target: name, used: "session.js / reducer.js / rosterActions.ts / Screen.tsx event tap", required: false })),
@@ -67700,8 +67834,10 @@ function probeEntry(entry, env) {
         if (!store || typeof store.getItem !== "function") return "unprobed";
         return store.getItem(entry.target) !== null ? "ok" : null;
       }
-      case "bridge":
-        return typeof env.bridge?.[entry.target] === "function" ? "ok" : null;
+      case "bridge": {
+        const door = env.bridge?.[entry.target];
+        return typeof door === "function" || door && typeof door === "object" ? "ok" : null;
+      }
       case "event":
         return env.events ? env.events.count(entry.target) > 0 ? "seen" : "unseen" : "unprobed";
       case "event-prefix":

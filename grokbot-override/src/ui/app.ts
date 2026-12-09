@@ -50,7 +50,8 @@ import { looksUnsupported } from '../core/outcomes.js'
 import { resetMarker, SEEN_KEY, seenFrom, stepMarker } from '../core/newMarker.js'
 import { createRoom, createRoomController, createRoomRequester, listRooms, ROOM_LIST_MS, roomRoute } from '../core/rooms.js'
 import { createBackgroundPolls, createIdleRotation } from '../core/backgroundPolls.js'
-import { CANONICAL_HYDRATION_TIMEOUT_MS, host, queryClient, readPluginStorage, sdk } from './sdk'
+import { CANONICAL_HYDRATION_TIMEOUT_MS, desktopBridge, host, queryClient, readPluginStorage, sdk } from './sdk'
+import { APPEARANCE_PATH, applyHostSettings, BANNER_KEY, redesignOnScreen, restoreHostSettings } from '../core/hostSettings.js'
 // ── roster-side parity (R6 R9 R11-R13 R15 P3 P4 P6 C21 C25) ──
 import { effectiveMeta } from '../core/botMeta.js'
 import { gatewayMetaFor } from '../core/gatewayMeta.js'
@@ -119,6 +120,9 @@ export interface SectionsState {
 export const app = {
   ctx: null as any,
   enabled: createStore<boolean>(false),
+  // Batch 43 item 0: the one-time "turn the redesigned interface off" banner,
+  // shown only when this shell has no ui-preferences door for the plugin.
+  hostBanner: createStore<boolean>(false),
   roster: createStore<RosterState>({
     rows: [],
     sources: [],
@@ -2056,6 +2060,44 @@ export function setEnabled(value: boolean) {
   app.enabled.set(next)
   if (next) enable()
   else disable()
+  void syncHostSettings(next)
+}
+
+const hostStorage = { get: storageGet, set: storageSet }
+
+/** Batch 43 item 0 (core/hostSettings.js): on, the Desktop settings the
+ *  override needs (classic interface); off, what the user had back. Only on
+ *  an explicit toggle and at start; a plugin reload (stop) changes nothing. */
+export async function syncHostSettings(on: boolean) {
+  if (isSecondaryWindow()) return
+  try {
+    if (!on) {
+      app.hostBanner.set(false)
+      await restoreHostSettings({ bridge: desktopBridge(), storage: hostStorage })
+      return
+    }
+    const result = await applyHostSettings({ bridge: desktopBridge(), storage: hostStorage })
+    const doc: any = typeof document === 'undefined' ? null : document
+    if (result.status === 'unsupported' && redesignOnScreen(doc) && !storageGet(BANNER_KEY, false)) app.hostBanner.set(true)
+  } catch {
+    /* settings are a nicety; the override works either way */
+  }
+}
+
+/** The banner's button: Settings → Appearance; it is not shown again. */
+export function openAppearanceSettings() {
+  dismissHostBanner()
+  try {
+    if (typeof host?.navigate === 'function') host.navigate(APPEARANCE_PATH)
+    else openSettings()
+  } catch {
+    /* best effort */
+  }
+}
+
+export function dismissHostBanner() {
+  storageSet(BANNER_KEY, true)
+  app.hostBanner.set(false)
 }
 
 /** Load the work-rows setting; on the first run, copy Bubble Mode's old
@@ -2132,6 +2174,8 @@ export function start(ctx: any) {
   const on = storageGet('enabled', DEFAULT_ON) !== false && !isSecondaryWindow()
   app.enabled.set(on)
   if (on) enable()
+  // First start (and every start while on): apply what is not applied yet.
+  if (on) void syncHostSettings(true)
 }
 
 export function stop() {

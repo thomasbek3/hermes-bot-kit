@@ -111,6 +111,7 @@ export const CONTRACT = Object.freeze([
   { id: 'bridge.readFileDataUrl', kind: 'bridge', target: 'readFileDataUrl', used: 'app.ts: local media reads (falls back to api)', required: false },
   { id: 'bridge.getMachineProfile', kind: 'bridge', target: 'getMachineProfile', used: 'app.ts: the user\'s name for the roster', required: false },
   { id: 'bridge.openExternal', kind: 'bridge', target: 'openExternal', used: 'slackActions.ts openExternalLink: Add to Slack, and a source link the SDK\'s ctx.os.openExternal refused (SourceLink.tsx; falls back to window.open)', required: false },
+  { id: 'bridge.uiPreferences', kind: 'bridge', target: 'uiPreferences', used: 'app.ts syncHostSettings (core/hostSettings.js): the classic interface while the override is on, restored when it is off; absent → a one-time banner', required: false },
   { id: 'bridge.requestMicrophoneAccess', kind: 'bridge', target: 'requestMicrophoneAccess', used: 'Voice.tsx: the microphone prompt', required: false },
   // Gateway events.
   ...CONTRACT_EVENTS.map(name => ({ id: `event.${name}`, kind: 'event', target: name, used: 'session.js / reducer.js / rosterActions.ts / Screen.tsx event tap', required: false })),
@@ -153,8 +154,11 @@ function probeEntry(entry, env) {
         if (!store || typeof store.getItem !== 'function') return 'unprobed'
         return store.getItem(entry.target) !== null ? 'ok' : null
       }
-      case 'bridge':
-        return typeof env.bridge?.[entry.target] === 'function' ? 'ok' : null
+      case 'bridge': {
+        // A door is a function, or a capability object (uiPreferences).
+        const door = env.bridge?.[entry.target]
+        return typeof door === 'function' || (door && typeof door === 'object') ? 'ok' : null
+      }
       case 'event':
         return env.events ? (env.events.count(entry.target) > 0 ? 'seen' : 'unseen') : 'unprobed'
       case 'event-prefix':
