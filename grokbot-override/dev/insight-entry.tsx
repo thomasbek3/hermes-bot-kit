@@ -8,11 +8,13 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { setSectionOpen } from '../src/ui/InsightSection'
 import { insight, sectionKey } from '../src/ui/insightActions'
 import { TriggersSection } from '../src/ui/Triggers'
+import { PermissionsSection } from '../src/ui/Permissions'
 
 export * as insightApi from '../src/ui/insightActions'
 
 const SECTIONS: Record<string, (props: { bot: any }) => React.ReactElement> = {
-  triggers: ({ bot }) => <TriggersSection bot={bot} />
+  triggers: ({ bot }) => <TriggersSection bot={bot} />,
+  permissions: ({ bot }) => <PermissionsSection bot={bot} />
 }
 
 /** One section for `bot`, open or closed, with its state seeded. */

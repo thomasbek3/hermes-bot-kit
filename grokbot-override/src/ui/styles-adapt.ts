@@ -927,6 +927,17 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
 .gbo-insight-form .gbo-input, .gbo-insight-form .gbo-select, .gbo-insight-form .gbo-textarea { font-size: 13px; padding: 6px 10px; }
 .gbo-insight-form-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .gbo-copy-btn svg { width: 14px; height: 14px; }
+/* Permissions: two short lists, each with its own add row. */
+.gbo-perm-list { display: flex; flex-direction: column; gap: 2px; padding: 4px 0; min-width: 0; }
+.gbo-perm-list + .gbo-perm-list { border-top: 0.5px solid var(--color-border-tertiary); margin-top: 4px; padding-top: 8px; }
+.gbo-perm-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 4px 0 8px; min-height: 22px; }
+.gbo-perm-title { font-size: 13px; line-height: 18px; color: var(--color-ink); }
+.gbo-perm-hint { padding: 0 8px 2px; font-size: 12px; line-height: 16px; color: var(--color-text-tertiary); }
+.gbo-perm-row { min-height: 32px; align-items: center; }
+.gbo-perm-row .gbo-perm-label { white-space: normal; overflow-wrap: anywhere; }
+.gbo-perm-row .gbo-job-actions { top: 50%; transform: translateY(-50%); }
+.gbo-perm-preview { font-size: 12px; line-height: 16px; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.gbo-perm-preview.is-hermes { color: var(--color-ink); }
 /* The Model card: one setting row, the model name and a chevron on the right. */
 .gbo-model-row { height: 36px; padding: 6px 8px; gap: 12px; cursor: pointer; }
 .gbo-model-row:hover { background: var(--color-bg-hover); }

@@ -7,7 +7,8 @@
 import { restDetail, restErrorKind } from '../core/insight.js'
 import { listTriggersRequest, createTriggerRequest, deleteTriggerRequest, toggleTriggerRequest, triggersFrom, turnOnWebhooksRequest } from '../core/triggers.js'
 import { rowKey } from '../core/roster.js'
-import { botRest, botScope } from './rosterActions'
+import { APPLIES_NOTE, applyChange, permissionsFrom, previewArgv, previewLine, readConfigRequest, writeAllowRequest, writeDenyRequest } from '../core/permissions.js'
+import { botRest, botScope, request } from './rosterActions'
 import { createStore } from './store'
 
 export type SectionState = { status: 'loading' | 'ready' | 'error'; kind?: string; detail?: string; data?: any; note?: string }
@@ -100,4 +101,35 @@ export async function turnOnWebhooks(bot: any) {
   await rest(turnOnWebhooksRequest(scopeFor(bot)))
   await loadTriggers(bot)
   noteSection('triggers', bot, WEBHOOKS_ON_NOTE)
+}
+
+// ── Permissions (core/permissions.js) ───────────────────────────────────
+
+export const loadPermissions = (bot: any) => loadSection('permissions', bot, async scope => permissionsFrom(await rest(readConfigRequest(scope))))
+
+/** Add or remove one entry: re-read the list, apply the one change to what
+ *  is on disk now, write that list back (PUT /api/config replaces a list). */
+export async function changePermission(bot: any, kind: 'allow' | 'deny', op: 'add' | 'remove', entry: string) {
+  const scope = scopeFor(bot)
+  const fresh = permissionsFrom(await rest(readConfigRequest(scope)))
+  const current = kind === 'allow' ? fresh.allow : fresh.deny
+  if (current === null) throw new Error('This list is not in a form the override can edit. Use Hermes → Settings → Safety.')
+  const next = applyChange(current, { op, entry })
+  await rest(kind === 'allow' ? writeAllowRequest(scope, next) : writeDenyRequest(scope, next))
+  await loadPermissions(bot)
+  noteSection('permissions', bot, APPLIES_NOTE)
+}
+
+/** Hermes's own dry-run verdict on a command (never runs, prompts or saves);
+ *  '' when this bot's gateway cannot say. */
+export async function previewPermission(bot: any, text: string): Promise<string> {
+  const scope = scopeFor(bot)
+  try {
+    // The same backend profile the REST writes go to (routing.js botRestScope).
+    const result: any = await request(bot, 'cli.exec', { argv: previewArgv(scope.profile, text), timeout: 60 })
+    if (result?.blocked) return ''
+    return previewLine(result?.output)
+  } catch {
+    return ''
+  }
 }

@@ -25,6 +25,7 @@ import { loadBotApprovalMode, loadBotModel, loadBotModelSettings, runJob, setBot
 import { openBotScreen, useScreenThumb } from './Screen'
 import { SlackStatusCard, SuggestedSlack } from './SlackSetup'
 import { TriggersSection } from './Triggers'
+import { PermissionsSection } from './Permissions'
 import { useStore } from './store'
 import { OverlayScroll } from './OverlayScroll'
 
@@ -309,6 +310,8 @@ export function ProfilePanel({ bot, onClose }: { bot: any; onClose?: () => void 
 
       <ModelCard bot={bot} />
       <ApprovalCard bot={bot} />
+      {/* Batch 43: the standing allow / block lists, under the mode they refine. */}
+      <PermissionsSection bot={bot} />
 
       <section className="gbo-panel-section">
         <div className="section-label gbo-panel-label">
