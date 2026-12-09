@@ -537,8 +537,18 @@ ok "run: no-op when the installed release is the newest"
 
 # No network: logs and exits 0.
 out=$(API=down job) || fail "run with no network exited non-zero"
-tail -n 1 "${ULOG}" | grep -q 'skipped: GitHub API not reachable or rate-limited' || fail "run offline: $(tail -n 1 "${ULOG}")"
-ok "run: network failure / rate limit logs and exits 0"
+tail -n 1 "${ULOG}" | grep -q 'skipped: GitHub not reachable (API and releases page)' || fail "run offline: $(tail -n 1 "${ULOG}")"
+ok "run: network failure logs and exits 0"
+
+# API refused (rate limit) but the releases page answers: its redirect names the newest tag.
+out=$(API=down job FAKE_WEB=ok) || fail "run with API down, page up exited non-zero"
+tail -n 1 "${ULOG}" | grep -q " up to date (${NEW_TAG})$" || fail "run via releases page: $(tail -n 1 "${ULOG}")"
+ok "run: a rate-limited API falls back to the releases page redirect"
+
+# A redirect anywhere else is not trusted.
+out=$(API=down job FAKE_WEB=garbage) || fail "run with a foreign redirect exited non-zero"
+tail -n 1 "${ULOG}" | grep -q 'skipped: GitHub not reachable' || fail "run with foreign redirect: $(tail -n 1 "${ULOG}")"
+ok "run: a redirect off the kit's releases is ignored"
 
 # Newer release: installs it with KIT_REF=<tag> and the remembered knobs.
 new_machine
