@@ -49334,6 +49334,16 @@ async function restoreHostSettings({ bridge, storage }) {
   storage.set(HOST_SETTINGS_KEY, {});
   return { status: restored.length ? "restored" : "nothing", restored, kept };
 }
+function createHostSettingsSync(reconcile) {
+  let wanted = false;
+  let tail = Promise.resolve();
+  return function request2(on) {
+    wanted = Boolean(on);
+    const run = () => reconcile(wanted);
+    tail = tail.then(run, run).catch(() => void 0);
+    return tail;
+  };
+}
 function redesignOnScreen(doc) {
   try {
     return doc?.documentElement?.dataset?.shell === "portal";
@@ -55418,8 +55428,12 @@ function setEnabled(value) {
   void syncHostSettings(next);
 }
 var hostStorage = { get: storageGet, set: storageSet2 };
-async function syncHostSettings(on) {
-  if (isSecondaryWindow()) return;
+function syncHostSettings(on) {
+  if (isSecondaryWindow()) return Promise.resolve();
+  return hostSettingsSync(on);
+}
+var hostSettingsSync = createHostSettingsSync((on) => reconcileHostSettings(on));
+async function reconcileHostSettings(on) {
   try {
     if (!on) {
       app.hostBanner.set(false);

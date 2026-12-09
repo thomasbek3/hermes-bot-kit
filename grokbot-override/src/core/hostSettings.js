@@ -132,6 +132,25 @@ export async function restoreHostSettings({ bridge, storage }) {
   return { status: restored.length ? 'restored' : 'nothing', restored, kept }
 }
 
+/**
+ * Serialize on/off transitions (review round 1, P2): `request(on)` records
+ * the latest wanted state and queues one `reconcile(on)` run after the runs
+ * already queued; each run reads the latest wanted state when it starts, so
+ * on → off while an apply is still reading ends restored (the off run waits
+ * for the apply, then restores), and a late apply never lands after an off.
+ * Resolves when the queued run is done; a failing run never blocks the next.
+ */
+export function createHostSettingsSync(reconcile) {
+  let wanted = false
+  let tail = Promise.resolve()
+  return function request(on) {
+    wanted = Boolean(on)
+    const run = () => reconcile(wanted)
+    tail = tail.then(run, run).catch(() => undefined)
+    return tail
+  }
+}
+
 /** True when the redesigned shell is on screen (`<html data-shell="portal">`,
  *  shell-variant.ts installShellAttribute). */
 export function redesignOnScreen(doc) {

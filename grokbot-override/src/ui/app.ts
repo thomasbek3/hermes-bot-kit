@@ -51,7 +51,7 @@ import { resetMarker, SEEN_KEY, seenFrom, stepMarker } from '../core/newMarker.j
 import { createRoom, createRoomController, createRoomRequester, listRooms, ROOM_LIST_MS, roomRoute } from '../core/rooms.js'
 import { createBackgroundPolls, createIdleRotation } from '../core/backgroundPolls.js'
 import { CANONICAL_HYDRATION_TIMEOUT_MS, desktopBridge, host, queryClient, readPluginStorage, sdk } from './sdk'
-import { APPEARANCE_PATH, applyHostSettings, BANNER_KEY, redesignOnScreen, restoreHostSettings } from '../core/hostSettings.js'
+import { APPEARANCE_PATH, applyHostSettings, BANNER_KEY, createHostSettingsSync, redesignOnScreen, restoreHostSettings } from '../core/hostSettings.js'
 // ── roster-side parity (R6 R9 R11-R13 R15 P3 P4 P6 C21 C25) ──
 import { effectiveMeta } from '../core/botMeta.js'
 import { gatewayMetaFor } from '../core/gatewayMeta.js'
@@ -2067,9 +2067,17 @@ const hostStorage = { get: storageGet, set: storageSet }
 
 /** Batch 43 item 0 (core/hostSettings.js): on, the Desktop settings the
  *  override needs (classic interface); off, what the user had back. Only on
- *  an explicit toggle and at start; a plugin reload (stop) changes nothing. */
-export async function syncHostSettings(on: boolean) {
-  if (isSecondaryWindow()) return
+ *  an explicit toggle and at start; a plugin reload (stop) changes nothing.
+ *  Transitions run one at a time, each against the latest toggle
+ *  (createHostSettingsSync), so a quick on → off always ends restored. */
+export function syncHostSettings(on: boolean): Promise<void> {
+  if (isSecondaryWindow()) return Promise.resolve()
+  return hostSettingsSync(on)
+}
+
+const hostSettingsSync = createHostSettingsSync((on: boolean) => reconcileHostSettings(on))
+
+async function reconcileHostSettings(on: boolean) {
   try {
     if (!on) {
       app.hostBanner.set(false)
