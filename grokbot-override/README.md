@@ -163,11 +163,12 @@ above: the redesign adds a navy frame and a global menu around the override.
   connection (a bot that can't be reached says so, never another machine's data):
   - **Triggers** (above Scheduled): the bot's webhook routes: name, source, what it runs, on/off, when it was
     made; create (stock's fields), on/off, delete, Copy URL. The signing secret is shown once, right after
-    create, with Copy. Webhooks off: **Turn on** changes the bot's config only; the receiver starts with the
+    create, with Copy. A name already in use is refused (Hermes would silently replace that route). Webhooks off: **Turn on** changes the bot's config only; the receiver starts with the
     bot's gateway's next start (Hermes is never restarted).
   - **Permissions** (under Approval mode): **Allowed without asking** and **Always blocked** in plain English
     (the raw rule in the tooltip); add (with **Check**: Hermes's own dry run says what it does with that
-    command today) and remove. Applies to the bot's next command.
+    command today) and remove, one change at a time. If the list changed since you looked (an *Always* answer,
+    another window), the change is refused and the list reloads: try again. Applies to the bot's next command.
   - **Memory**: what the bot keeps *about the work* and *about you* as plain sentences, marked **NEW** since
     you last opened the section (the override stores only Hermes's fingerprints, never the text); **Keep** ✓,
     **Edit**, **Forget**; and the skills it learned with **View** and **Archive** (restorable with
