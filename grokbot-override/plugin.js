@@ -64955,7 +64955,7 @@ function rest(request2) {
   return Promise.resolve(botRest(request2));
 }
 var loads = /* @__PURE__ */ new Map();
-async function loadSection(section, bot, read) {
+async function loadSection(section, bot, read, beforeShow) {
   const key = sectionKey(section, bot);
   const seq = (loads.get(key) || 0) + 1;
   loads.set(key, seq);
@@ -64963,6 +64963,7 @@ async function loadSection(section, bot, read) {
   try {
     const data = await read(scopeFor(bot));
     if (loads.get(key) !== seq) return;
+    beforeShow?.(data);
     put(key, { status: "ready", data });
   } catch (error) {
     if (loads.get(key) !== seq) return;
@@ -65044,10 +65045,15 @@ async function previewPermission(bot, text3) {
   }
 }
 var MEMORY_SEEN_KEY = "memorySeen";
-var loadMemory = (bot) => loadSection("memory", bot, async (scope) => {
-  const [graph, status] = await Promise.all([rest(learningGraphRequest(scope)), rest(memoryStatusRequest(scope)).catch(() => null)]);
-  return memoryFrom(graph, status);
-});
+var loadMemory = (bot, beforeShow) => loadSection(
+  "memory",
+  bot,
+  async (scope) => {
+    const [graph, status] = await Promise.all([rest(learningGraphRequest(scope)), rest(memoryStatusRequest(scope)).catch(() => null)]);
+    return memoryFrom(graph, status);
+  },
+  beforeShow
+);
 function memorySeen(bot) {
   const all = cleanSeenStore(pluginStorage.get(MEMORY_SEEN_KEY, {}));
   return Object.prototype.hasOwnProperty.call(all, rowKey(bot)) ? all[rowKey(bot)] : null;
@@ -65063,10 +65069,11 @@ async function memoryNodeText(bot, id) {
 async function editMemoryEntry(bot, id, content) {
   const before = new Set((insight.get()[sectionKey("memory", bot)]?.data?.entries || []).map((e2) => e2.fingerprint));
   await rest(editNodeRequest(scopeFor(bot), id, content));
-  await loadMemory(bot);
-  const after = insight.get()[sectionKey("memory", bot)]?.data?.entries || [];
-  const seen = memorySeen(bot) || [];
-  setMemorySeen(bot, [...seen, ...after.map((e2) => e2.fingerprint).filter((f2) => !before.has(f2))]);
+  await loadMemory(bot, (data) => {
+    const after = data?.entries || [];
+    const seen = memorySeen(bot) || [];
+    setMemorySeen(bot, [...seen, ...after.map((e2) => e2.fingerprint).filter((f2) => !before.has(f2))]);
+  });
 }
 async function deleteMemoryNode(bot, id) {
   await rest(deleteNodeRequest(scopeFor(bot), id));
@@ -65563,30 +65570,33 @@ function SkillRow({ bot, skill }) {
 }
 var MemorySection = keyedByBot(MemoryBody);
 function MemoryBody({ bot }) {
-  const key = rowKey(bot);
   const state = useStore(insight)[sectionKey("memory", bot)];
   const [open, toggle] = useSectionOpen("memory");
-  const [fresh, setFresh] = React25.useState({ key: "", set: /* @__PURE__ */ new Set() });
+  const [look, setLook] = React25.useState(null);
+  const mounted = React25.useRef(false);
   React25.useEffect(() => {
-    void loadMemory(bot);
-  }, [key]);
+    if (!mounted.current || open) void loadMemory(bot);
+    mounted.current = true;
+    if (!open) setLook(null);
+  }, [open]);
   const data = state?.data;
   const entries = data?.entries || [];
   const skills = data?.skills || [];
   const loaded = state?.status === "ready" && Boolean(data);
   React25.useEffect(() => {
-    if (!open || !loaded || fresh.key === key) return;
+    if (!open || !loaded) return;
     const seen = memorySeen(bot);
-    setFresh({ key, set: newFingerprints(entries, seen) });
+    const added = newFingerprints(entries, seen);
+    setLook((current) => current ? /* @__PURE__ */ new Set([...current, ...added]) : added);
     setMemorySeen(bot, seenAfter(entries, seen || []));
-  }, [open, loaded, key]);
-  const shownNew = fresh.key === key ? fresh.set : newFingerprints(entries, memorySeen(bot));
+  }, [open, loaded, data]);
+  const shownNew = look || newFingerprints(entries, memorySeen(bot));
   const newCount = entries.filter((e2) => shownNew.has(e2.fingerprint)).length;
   const count = !loaded ? null : newCount ? `${entries.length} · ${newCount} new` : entries.length;
-  const keep = (fingerprint) => setFresh((current) => {
-    const set = new Set(current.set);
+  const keep = (fingerprint) => setLook((current) => {
+    const set = new Set(current || []);
     set.delete(fingerprint);
-    return { ...current, set };
+    return set;
   });
   return /* @__PURE__ */ jsxs25(InsightSection, { id: "memory", title: "Memory", count, open, onToggle: toggle, actions: /* @__PURE__ */ jsx27(ReloadButton, { label: "Reload memory", onClick: () => void loadMemory(bot) }), children: [
     /* @__PURE__ */ jsx27(SectionStatus, { state, missing: MANAGE_IN_HERMES3 }),

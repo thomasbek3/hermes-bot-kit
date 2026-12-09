@@ -8,7 +8,6 @@ import * as React from 'react'
 
 import { ARCHIVE_SKILL_DESCRIPTION, newFingerprints, seenAfter, SOURCE_LABELS } from '../core/memory.js'
 import { restDetail } from '../core/insight.js'
-import { rowKey } from '../core/roster.js'
 import { IconCheck, IconEdit, IconTrash } from './iconsRoster'
 import { IconSpark } from './icons'
 import { InsightSection, keyedByBot, ReloadButton, SectionStatus, useOwner, useSectionOpen } from './InsightSection'
@@ -174,33 +173,40 @@ function SkillRow({ bot, skill }: { bot: any; skill: any }) {
 export const MemorySection = keyedByBot(MemoryBody)
 
 function MemoryBody({ bot }: { bot: any }) {
-  const key = rowKey(bot)
   const state = useStore(insight)[sectionKey('memory', bot)]
   const [open, toggle] = useSectionOpen('memory')
-  // NEW for this look: taken when the section opens on loaded data, then the
-  // record moves on, so the next look only marks what came after it.
-  const [fresh, setFresh] = React.useState<{ key: string; set: Set<string> }>({ key: '', set: new Set() })
+  // NEW for this look (null while closed). Each opening starts a look: what
+  // is not in the stored record is NEW, then the record moves on, so the next
+  // look only marks what came after it. Each reload while open adds what it
+  // newly brought (not in the record yet) to this look's marks.
+  const [look, setLook] = React.useState<null | Set<string>>(null)
+  const mounted = React.useRef(false)
   React.useEffect(() => {
-    void loadMemory(bot)
-  }, [key])
+    // Loaded once for the count; again on every opening, so a reopen shows
+    // what the bot learned since.
+    if (!mounted.current || open) void loadMemory(bot)
+    mounted.current = true
+    if (!open) setLook(null)
+  }, [open])
   const data = state?.data
   const entries: any[] = data?.entries || []
   const skills: any[] = data?.skills || []
   const loaded = state?.status === 'ready' && Boolean(data)
   React.useEffect(() => {
-    if (!open || !loaded || fresh.key === key) return
+    if (!open || !loaded) return
     const seen = memorySeen(bot)
-    setFresh({ key, set: newFingerprints(entries, seen) })
+    const added = newFingerprints(entries, seen)
+    setLook(current => (current ? new Set([...current, ...added]) : added))
     setMemorySeen(bot, seenAfter(entries, seen || []))
-  }, [open, loaded, key])
-  const shownNew = fresh.key === key ? fresh.set : newFingerprints(entries, memorySeen(bot))
+  }, [open, loaded, data])
+  const shownNew = look || newFingerprints(entries, memorySeen(bot))
   const newCount = entries.filter(e => shownNew.has(e.fingerprint)).length
   const count = !loaded ? null : newCount ? `${entries.length} · ${newCount} new` : entries.length
   const keep = (fingerprint: string) =>
-    setFresh(current => {
-      const set = new Set(current.set)
+    setLook(current => {
+      const set = new Set(current || [])
       set.delete(fingerprint)
-      return { ...current, set }
+      return set
     })
   return (
     <InsightSection id="memory" title="Memory" count={count} open={open} onToggle={toggle} actions={<ReloadButton label="Reload memory" onClick={() => void loadMemory(bot)} />}>

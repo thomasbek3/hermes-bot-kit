@@ -42,7 +42,7 @@ export function rest(request: any) {
 /** Load a section: `read(scope)` resolves the section's data. A newer load
  *  of the same section wins over an older, slower answer. */
 const loads = new Map<string, number>()
-export async function loadSection(section: string, bot: any, read: (scope: any) => Promise<any>) {
+export async function loadSection(section: string, bot: any, read: (scope: any) => Promise<any>, beforeShow?: (data: any) => void) {
   const key = sectionKey(section, bot)
   const seq = (loads.get(key) || 0) + 1
   loads.set(key, seq)
@@ -50,6 +50,7 @@ export async function loadSection(section: string, bot: any, read: (scope: any) 
   try {
     const data = await read(scopeFor(bot))
     if (loads.get(key) !== seq) return
+    beforeShow?.(data)
     put(key, { status: 'ready', data })
   } catch (error: any) {
     if (loads.get(key) !== seq) return
@@ -174,11 +175,16 @@ export async function previewPermission(bot: any, text: string): Promise<string>
 
 export const MEMORY_SEEN_KEY = 'memorySeen'
 
-export const loadMemory = (bot: any) =>
-  loadSection('memory', bot, async scope => {
-    const [graph, status] = await Promise.all([rest(learningGraphRequest(scope)), rest(memoryStatusRequest(scope)).catch(() => null)])
-    return memoryFrom(graph, status)
-  })
+export const loadMemory = (bot: any, beforeShow?: (data: any) => void) =>
+  loadSection(
+    'memory',
+    bot,
+    async scope => {
+      const [graph, status] = await Promise.all([rest(learningGraphRequest(scope)), rest(memoryStatusRequest(scope)).catch(() => null)])
+      return memoryFrom(graph, status)
+    },
+    beforeShow
+  )
 
 /** The fingerprints this bot's Memory section has shown (null: never looked). */
 export function memorySeen(bot: any): null | string[] {
@@ -202,10 +208,13 @@ export async function memoryNodeText(bot: any, id: string): Promise<string> {
 export async function editMemoryEntry(bot: any, id: string, content: string) {
   const before = new Set(((insight.get()[sectionKey('memory', bot)]?.data?.entries || []) as any[]).map(e => e.fingerprint))
   await rest(editNodeRequest(scopeFor(bot), id, content))
-  await loadMemory(bot)
-  const after: any[] = insight.get()[sectionKey('memory', bot)]?.data?.entries || []
-  const seen = memorySeen(bot) || []
-  setMemorySeen(bot, [...seen, ...after.map(e => e.fingerprint).filter(f => !before.has(f))])
+  // Recorded before the new list is shown, so the open section's reload
+  // never marks the user's own edit NEW.
+  await loadMemory(bot, data => {
+    const after: any[] = data?.entries || []
+    const seen = memorySeen(bot) || []
+    setMemorySeen(bot, [...seen, ...after.map(e => e.fingerprint).filter(f => !before.has(f))])
+  })
 }
 
 /** Forget one entry, or archive one learned skill (restorable). */
