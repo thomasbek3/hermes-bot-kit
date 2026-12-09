@@ -366,6 +366,7 @@ test('v2-r3 inventory: an uncertain eager title never triggers the compat kickof
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url))
 const CLASSIFIERS = [
+  'restErrorKind',
   'classifySubmitFailure',
   'submitDelivery',
   'isRuntimeNotFoundRefusal',
@@ -404,7 +405,8 @@ const CALL_SITES = [
   ['ui/Screen.tsx', 'looksUnsupported', 1, 'read-only: screen tab shows unavailable'],
   ['core/approvalMode.js', 'isUnknownConfigKey', 1, 'read-only: the approval-mode row hides'],
   ['core/approvalMode.js', 'looksUnsupported', 1, 'read-only: the approval-mode row hides'],
-  ['core/waiting.js', 'looksUnsupported', 1, 'read-only: the waiting pass stops asking that connection; no row says waiting']
+  ['core/waiting.js', 'looksUnsupported', 1, 'read-only: the waiting pass stops asking that connection; no row says waiting'],
+  ['ui/insightActions.ts', 'restErrorKind', 1, 'read-only: a profile-panel section shows loading / can’t reach / manage in Hermes; never a write or a re-send']
 ]
 
 function sources(dir, out = []) {

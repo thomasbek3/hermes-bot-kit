@@ -24,6 +24,7 @@ import { Select } from './kit'
 import { loadBotApprovalMode, loadBotModel, loadBotModelSettings, runJob, setBotApprovalMode } from './rosterActions'
 import { openBotScreen, useScreenThumb } from './Screen'
 import { SlackStatusCard, SuggestedSlack } from './SlackSetup'
+import { TriggersSection } from './Triggers'
 import { useStore } from './store'
 import { OverlayScroll } from './OverlayScroll'
 
@@ -217,6 +218,10 @@ export function ProfilePanel({ bot, onClose }: { bot: any; onClose?: () => void 
         {description ? <div className="gbo-panel-sub">{description}</div> : null}
       </div>
       <div className="details__sections">
+
+      {/* Batch 43: the bot's own webhook triggers, right above its schedule
+          (Slack keeps its place between the jobs and Computer). */}
+      <TriggersSection bot={bot} />
 
       <section className="gbo-panel-section">
         <div className="section-label section-label--row gbo-panel-label">

@@ -1,0 +1,103 @@
+// Reads and writes for the profile panel's per-bot sections (batch 43:
+// Triggers, Permissions, Memory), always on the bot's own REST scope
+// (rosterActions.ts botScope → core/routing.js botRestScope). State is kept
+// per section and per bot (`<section>|<rowKey>`), so an answer only ever
+// shows under the bot it was asked for.
+
+import { restDetail, restErrorKind } from '../core/insight.js'
+import { listTriggersRequest, createTriggerRequest, deleteTriggerRequest, toggleTriggerRequest, triggersFrom, turnOnWebhooksRequest } from '../core/triggers.js'
+import { rowKey } from '../core/roster.js'
+import { botRest, botScope } from './rosterActions'
+import { createStore } from './store'
+
+export type SectionState = { status: 'loading' | 'ready' | 'error'; kind?: string; detail?: string; data?: any; note?: string }
+
+export const insight = createStore<Record<string, SectionState>>({})
+
+export const sectionKey = (section: string, bot: any) => `${section}|${rowKey(bot)}`
+
+function put(key: string, next: SectionState | ((prev: SectionState | undefined) => SectionState)) {
+  insight.set(all => ({ ...all, [key]: typeof next === 'function' ? next(all[key]) : next }))
+}
+
+/** The bot's REST scope, or a GBO_NO_ROUTE error (no request is made). */
+export function scopeFor(bot: any) {
+  try {
+    return botScope(bot)
+  } catch (error: any) {
+    const refusal = new Error(String(error?.message || error))
+    ;(refusal as any).code = 'GBO_NO_ROUTE'
+    throw refusal
+  }
+}
+
+/** One REST call on the bot's own scope. */
+export function rest(request: any) {
+  return Promise.resolve(botRest(request))
+}
+
+/** Load a section: `read(scope)` resolves the section's data. A newer load
+ *  of the same section wins over an older, slower answer. */
+const loads = new Map<string, number>()
+export async function loadSection(section: string, bot: any, read: (scope: any) => Promise<any>) {
+  const key = sectionKey(section, bot)
+  const seq = (loads.get(key) || 0) + 1
+  loads.set(key, seq)
+  put(key, prev => ({ ...(prev?.data !== undefined ? { data: prev.data } : {}), status: 'loading' }))
+  try {
+    const data = await read(scopeFor(bot))
+    if (loads.get(key) !== seq) return
+    put(key, { status: 'ready', data })
+  } catch (error: any) {
+    if (loads.get(key) !== seq) return
+    put(key, { status: 'error', kind: restErrorKind(error), detail: restDetail(error) })
+  }
+}
+
+/** A short note under a section (a write's outcome), kept with its data. */
+export function noteSection(section: string, bot: any, note: string) {
+  put(sectionKey(section, bot), prev => ({ ...(prev || { status: 'ready' }), note }))
+}
+
+/** Forget every section (tests). */
+export function resetInsight() {
+  loads.clear()
+  insight.set({})
+}
+
+// ── Triggers (core/triggers.js) ─────────────────────────────────────────
+
+export const loadTriggers = (bot: any) => loadSection('triggers', bot, async scope => triggersFrom(await rest(listTriggersRequest(scope))))
+
+/** Create a route; resolves `{ secret, url, name }` — the secret is shown
+ *  once by the caller and never kept or logged here. */
+export async function createTrigger(bot: any, form: any): Promise<{ secret: string; url: string; name: string }> {
+  const answer: any = await rest(createTriggerRequest(scopeFor(bot), form))
+  void loadTriggers(bot)
+  return { secret: String(answer?.secret || ''), url: String(answer?.url || ''), name: String(answer?.name || '') }
+}
+
+export async function setTriggerEnabled(bot: any, name: string, enabled: boolean) {
+  const key = sectionKey('triggers', bot)
+  // Optimistic, then the server's truth.
+  put(key, prev => (prev?.data ? { ...prev, data: { ...prev.data, routes: prev.data.routes.map((r: any) => (r.name === name ? { ...r, enabled } : r)) } } : (prev as SectionState)))
+  try {
+    await rest(toggleTriggerRequest(scopeFor(bot), name, enabled))
+  } finally {
+    void loadTriggers(bot)
+  }
+}
+
+export async function deleteTrigger(bot: any, name: string) {
+  await rest(deleteTriggerRequest(scopeFor(bot), name))
+  void loadTriggers(bot)
+}
+
+export const WEBHOOKS_ON_NOTE = 'Webhooks are on in this bot’s config. Hermes was not restarted: the receiver starts the next time this bot’s gateway starts.'
+
+/** Turn the webhook platform on in the bot's config only (never a restart). */
+export async function turnOnWebhooks(bot: any) {
+  await rest(turnOnWebhooksRequest(scopeFor(bot)))
+  await loadTriggers(bot)
+  noteSection('triggers', bot, WEBHOOKS_ON_NOTE)
+}

@@ -883,6 +883,50 @@ pre.gbo-file-preview.is-mono { font-family: var(--font-mono-stack); font-size: 1
 .gbo-slack-card.is-status { height: auto; min-height: 48px; }
 .gbo-slack-card .gbo-slack-card-sub.is-error { color: var(--color-danger-text); }
 .gbo-slack-card .gbo-slack-card-sub.is-warn { color: var(--color-warn-text); }
+/* Batch 43 sections (Triggers, Permissions, Memory; ui/InsightSection.tsx):
+   a section label that opens in place with a quiet count; detail only when
+   open; rows in the job idiom (hover actions, the reference's toggle).
+   Everything wraps or ellipsises at the narrow panel width. */
+.gbo-insight-label { gap: 6px; }
+.gbo-insight-toggle {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 0; border: 0; background: none;
+  font: inherit; color: inherit; letter-spacing: inherit; cursor: pointer;
+}
+.gbo-insight-toggle:hover { color: var(--color-text-primary); }
+.gbo-insight-toggle svg { width: 12px; height: 12px; opacity: 0.56; transition: transform 160ms var(--ease-out); }
+.gbo-insight.is-open .gbo-insight-toggle svg { transform: rotate(180deg); }
+.gbo-insight-count {
+  min-width: 18px; height: 18px; padding: 0 6px; border-radius: var(--radius-full); background: var(--color-bg-tertiary);
+  font-size: 11px; line-height: 18px; text-align: center; color: var(--color-text-secondary);
+}
+.gbo-insight-count.is-new { background: var(--bot-action, var(--color-primary)); color: #FFFFFF; }
+.gbo-insight-body { gap: 2px; min-width: 0; }
+.gbo-insight-row { position: relative; height: auto; min-height: 40px; align-items: flex-start; }
+.gbo-insight-row .panel-row__icon { margin-top: 1px; }
+.gbo-insight-row .panel-row__sub { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.gbo-insight-row > .toggle { margin-top: 2px; }
+.gbo-insight-row:hover .gbo-job-actions, .gbo-insight-row:focus-within .gbo-job-actions { opacity: 1; pointer-events: auto; }
+.gbo-insight-row .gbo-job-actions { top: 6px; transform: none; }
+.gbo-insight-row:not(:has(> .toggle)) .gbo-job-actions { right: 6px; }
+.gbo-insight-unreachable { color: var(--color-text-secondary); }
+.gbo-insight-needs, .gbo-insight-secret {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 8px; border-radius: 8px;
+  font-size: 13px; line-height: 18px; color: var(--color-text-secondary); overflow-wrap: anywhere;
+}
+.gbo-insight-secret { background: var(--color-bg-subtle); box-shadow: var(--color-border-tertiary) 0 0 0 0.5px inset; }
+.gbo-insight-secret-title { color: var(--color-ink); }
+.gbo-insight-kv { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
+.gbo-insight-k { flex: none; width: 44px; color: var(--color-text-tertiary); font-size: 12px; }
+.gbo-insight-v {
+  flex: 1 1 0; min-width: 0; padding: 2px 6px; border-radius: 6px; background: var(--color-code-block);
+  font-family: var(--font-mono-stack); font-size: 12px; line-height: 18px; color: var(--color-ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: all;
+}
+.gbo-insight-note { padding: 6px 8px; font-size: 12px; line-height: 16px; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.gbo-insight-form { display: flex; flex-direction: column; gap: 10px; padding: 8px; min-width: 0; }
+.gbo-insight-form .gbo-input, .gbo-insight-form .gbo-select, .gbo-insight-form .gbo-textarea { font-size: 13px; padding: 6px 10px; }
+.gbo-insight-form-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.gbo-copy-btn svg { width: 14px; height: 14px; }
 /* The Model card: one setting row, the model name and a chevron on the right. */
 .gbo-model-row { height: 36px; padding: 6px 8px; gap: 12px; cursor: pointer; }
 .gbo-model-row:hover { background: var(--color-bg-hover); }

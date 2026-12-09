@@ -638,6 +638,9 @@
    "/api/audio/transcribe": [
     "Grokbot Override"
    ],
+   "/api/config": [
+    "Grokbot Override"
+   ],
    "/api/cron/jobs/": [
     "Grokbot Override"
    ],
@@ -690,6 +693,15 @@
     "Grokbot Override"
    ],
    "/api/status": [
+    "Grokbot Override"
+   ],
+   "/api/webhooks": [
+    "Grokbot Override"
+   ],
+   "/api/webhooks/{}": [
+    "Grokbot Override"
+   ],
+   "/api/webhooks/{}/enabled": [
     "Grokbot Override"
    ]
   },
