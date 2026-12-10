@@ -26,6 +26,44 @@ export function botCanonicalSessionId(bot) {
   return bot?.canonical_session?.resolved_id ?? bot?.canonical_session?.id ?? null
 }
 
+/** Bot Chat session ids that more than one roster row carries (spec 139).
+ *  Hermes Desktop keys its session state (running, needs-input, unread) by
+ *  the bare session id, with no connection. Two agents on different machines
+ *  can carry the very same Bot Chat id (seen 2026-12-10: Phoenix Ads and
+ *  PaverTurf Meta Ads, both `local-12151cc8…`), so that state is shared: one
+ *  bot running lights the other's avatar too, which reads as a dot that
+ *  never clears. Rows whose id is in this set must not draw Hermes's
+ *  bare-id cue. Memoised per rows array (the roster replaces it on change). */
+const sharedIdsCache = new WeakMap()
+export function sharedBotChatIds(rows) {
+  if (!Array.isArray(rows)) return new Set()
+  const hit = sharedIdsCache.get(rows)
+  if (hit) return hit
+  const owners = new Map()
+  const shared = new Set()
+  for (const bot of rows) {
+    const key = rowKey(bot)
+    const cs = bot?.canonical_session
+    for (const raw of [cs?.id, cs?.resolved_id]) {
+      const id = String(raw || '').trim()
+      if (!id) continue
+      const prev = owners.get(id)
+      if (prev === undefined) owners.set(id, key)
+      else if (prev !== key) shared.add(id)
+    }
+  }
+  sharedIdsCache.set(rows, shared)
+  return shared
+}
+
+/** True iff the bot's Bot Chat id (either form) is carried by another row. */
+export function botChatIdShared(bot, rows) {
+  const shared = sharedBotChatIds(rows)
+  if (!shared.size) return false
+  const cs = bot?.canonical_session
+  return [cs?.id, cs?.resolved_id].some(raw => shared.has(String(raw || '').trim()))
+}
+
 /**
  * deps: { selectedKey(): string, isHidden(bot): boolean, label(bot): string,
  *         markUnread(sessionId, profile), toastsEnabled(): boolean,

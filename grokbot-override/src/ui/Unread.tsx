@@ -12,7 +12,7 @@
 
 import * as React from 'react'
 
-import { botCanonicalSessionId } from '../core/activity.js'
+import { botCanonicalSessionId, botChatIdShared } from '../core/activity.js'
 import { app, botIsUnread } from './app'
 import { roster2 } from './rosterStores'
 import { sdk } from './sdk'
@@ -23,11 +23,15 @@ export const UNREAD_STATE_SELECTOR = '[role="status"][data-gbo-unread="true"]'
 /** An unread dot the override draws (rows and pinned tiles). */
 export const UNREAD_DOT_SELECTOR = `.gbo-unread-dot ${UNREAD_STATE_SELECTOR}`
 
-/** Hermes's status dot for the bot's Bot Chat (used ONLY for the running cue). */
+/** Hermes's status dot for the bot's Bot Chat (used ONLY for the running cue).
+ *  Not drawn when another row carries the same Bot Chat id (spec 139): Hermes
+ *  keys that state by the bare id, so it would show the other bot's run. */
 function StatusDot({ bot, className }: { bot: any; className: string }) {
   const Dot = (sdk as any).SessionStatusDot
+  const roster = useStore(app.roster)
   const id = botCanonicalSessionId(bot)
   if (!id || !(typeof Dot === 'function' || (Dot && typeof Dot === 'object'))) return null
+  if (botChatIdShared(bot, roster.rows)) return null
   return <span className={className}>{React.createElement(Dot, { storedSessionId: id })}</span>
 }
 

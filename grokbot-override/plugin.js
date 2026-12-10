@@ -43517,6 +43517,33 @@ function botActivitySession(bot) {
 function botCanonicalSessionId(bot) {
   return bot?.canonical_session?.resolved_id ?? bot?.canonical_session?.id ?? null;
 }
+var sharedIdsCache = /* @__PURE__ */ new WeakMap();
+function sharedBotChatIds(rows) {
+  if (!Array.isArray(rows)) return /* @__PURE__ */ new Set();
+  const hit = sharedIdsCache.get(rows);
+  if (hit) return hit;
+  const owners = /* @__PURE__ */ new Map();
+  const shared = /* @__PURE__ */ new Set();
+  for (const bot of rows) {
+    const key = rowKey(bot);
+    const cs = bot?.canonical_session;
+    for (const raw of [cs?.id, cs?.resolved_id]) {
+      const id = String(raw || "").trim();
+      if (!id) continue;
+      const prev = owners.get(id);
+      if (prev === void 0) owners.set(id, key);
+      else if (prev !== key) shared.add(id);
+    }
+  }
+  sharedIdsCache.set(rows, shared);
+  return shared;
+}
+function botChatIdShared(bot, rows) {
+  const shared = sharedBotChatIds(rows);
+  if (!shared.size) return false;
+  const cs = bot?.canonical_session;
+  return [cs?.id, cs?.resolved_id].some((raw) => shared.has(String(raw || "").trim()));
+}
 function createActivityTracker(deps) {
   const watermarks = /* @__PURE__ */ new Map();
   const lastToasted = /* @__PURE__ */ new Map();
@@ -67334,8 +67361,10 @@ var UNREAD_STATE_SELECTOR = '[role="status"][data-gbo-unread="true"]';
 var UNREAD_DOT_SELECTOR = `.gbo-unread-dot ${UNREAD_STATE_SELECTOR}`;
 function StatusDot({ bot, className }) {
   const Dot = sdk.SessionStatusDot;
+  const roster = useStore(app.roster);
   const id = botCanonicalSessionId(bot);
   if (!id || !(typeof Dot === "function" || Dot && typeof Dot === "object")) return null;
+  if (botChatIdShared(bot, roster.rows)) return null;
   return /* @__PURE__ */ jsx34("span", { className, children: React32.createElement(Dot, { storedSessionId: id }) });
 }
 function UnreadDot({ bot }) {
