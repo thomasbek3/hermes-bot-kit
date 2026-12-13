@@ -1,5 +1,5 @@
 // Spec 139: two agents on different machines can carry the SAME Bot Chat id
-// (seen live: Phoenix Ads and PaverTurf Meta Ads both `local-12151cc8…`).
+// (seen live on two bots, both `local-…`).
 // Hermes keys its session state by the bare id, so one bot running lit the
 // other's avatar cue, which the owner read as a blue dot that never clears.
 // - core: sharedBotChatIds / botChatIdShared find ids carried by 2+ rows

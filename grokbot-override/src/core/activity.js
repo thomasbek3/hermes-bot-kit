@@ -29,8 +29,8 @@ export function botCanonicalSessionId(bot) {
 /** Bot Chat session ids that more than one roster row carries (spec 139).
  *  Hermes Desktop keys its session state (running, needs-input, unread) by
  *  the bare session id, with no connection. Two agents on different machines
- *  can carry the very same Bot Chat id (seen 2026-12-10: Phoenix Ads and
- *  PaverTurf Meta Ads, both `local-12151cc8…`), so that state is shared: one
+ *  can carry the very same Bot Chat id (seen 2026-12-10 on two live bots,
+ *  both `local-…`), so that state is shared: one
  *  bot running lights the other's avatar too, which reads as a dot that
  *  never clears. Rows whose id is in this set must not draw Hermes's
  *  bare-id cue. Memoised per rows array (the roster replaces it on change). */
