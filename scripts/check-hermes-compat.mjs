@@ -69,5 +69,18 @@ for (const plugin of ['computer-viewer', 'grokbot-override']) {
 
 const sdk = fs.readFileSync(sdkPath, 'utf8')
 assert.match(sdk, /focusedSessionOwner: readonlyAtom<PluginFocusedSessionOwner \| null>/)
-assert.match(sdk, /export interface PluginFocusedSessionOwner \{\s*connectionId: string\s*profile: string/)
+// Up to v1.0.0 the SDK declares the interface itself; newer Hermes makes it an
+// alias of an interface the SDK imports from the app. Same shape either way.
+let owner = { source: sdk, name: 'PluginFocusedSessionOwner' }
+const alias = sdk.match(/export type PluginFocusedSessionOwner = (\w+)\s/)?.[1]
+if (alias) {
+  const from = [...sdk.matchAll(/import (?:type )?\{([^}]*)\} from '@\/([^']+)'/g)]
+    .find(m => m[1].split(',').some(name => name.trim().replace(/^type /, '') === alias))?.[2]
+  assert.ok(from, `Cannot find where the SDK imports ${alias} from`)
+  const base = path.resolve(root, 'apps/desktop/src', from)
+  const file = [base + '.ts', base + '.tsx', path.join(base, 'index.ts')].find(fs.existsSync)
+  assert.ok(file, `Cannot resolve @/${from}`)
+  owner = { source: fs.readFileSync(file, 'utf8'), name: alias }
+}
+assert.match(owner.source, new RegExp(`export interface ${owner.name} \\{\\s*connectionId: string\\s*profile: string`))
 console.log('Focused owner contract OK (connectionId + profile)')
