@@ -576,20 +576,17 @@ def is_i_slice(nal: bytes) -> bool:
 
 def split_annexb(buf: bytes) -> tuple[list[bytes], bytes]:
     """Split complete NALs (without start codes) out of buf. Remainder keeps the last incomplete."""
-    n = len(buf)
     starts: list[tuple[int, int]] = []  # (index of start code, start-code length)
+    # bytes.find, not a loop over the bytes: this runs on every byte of the
+    # stream (about 1 MB a second), and the loop took a tenth of a core or more.
     i = 0
-    while i < n - 2:
-        if buf[i] == 0 and buf[i + 1] == 0:
-            if i + 3 < n and buf[i + 2] == 0 and buf[i + 3] == 1:
-                starts.append((i, 4))
-                i += 4
-                continue
-            if buf[i + 2] == 1:
-                starts.append((i, 3))
-                i += 3
-                continue
-        i += 1
+    while (pos := buf.find(b'\x00\x00\x01', i)) >= 0:
+        # A zero right before it (and not part of the last start code) makes it the 4-byte form.
+        if pos > i and buf[pos - 1] == 0:
+            starts.append((pos - 1, 4))
+        else:
+            starts.append((pos, 3))
+        i = pos + 3
     if not starts:
         cap = 8 * 1024 * 1024
         return [], buf[-cap:] if len(buf) > cap else buf

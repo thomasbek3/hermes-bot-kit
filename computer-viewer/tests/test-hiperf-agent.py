@@ -153,6 +153,68 @@ class TestExpGolomb(unittest.TestCase):
         self.assertIsNone(val)
 
 
+def split_annexb_by_bytes(buf: bytes) -> tuple:
+    """The rule split_annexb follows, written out byte by byte."""
+    n = len(buf)
+    starts = []
+    i = 0
+    while i < n - 2:
+        if buf[i] == 0 and buf[i + 1] == 0:
+            if i + 3 < n and buf[i + 2] == 0 and buf[i + 3] == 1:
+                starts.append((i, 4))
+                i += 4
+                continue
+            if buf[i + 2] == 1:
+                starts.append((i, 3))
+                i += 3
+                continue
+        i += 1
+    if not starts:
+        return [], buf
+    ends = [pos for pos, _length in starts[1:]]
+    nals = [buf[pos + length:end] for (pos, length), end in zip(starts, ends) if end > pos + length]
+    return nals, buf[starts[-1][0]:]
+
+
+class TestSplitAnnexB(unittest.TestCase):
+    def same(self, buf: bytes) -> None:
+        self.assertEqual(agent_mod.split_annexb(buf), split_annexb_by_bytes(buf), buf.hex())
+
+    def test_edges(self):
+        for text in (
+            '', '00', '0000', '000001', '00000001', '0000000001', '000000000001',
+            '65', '6500', '650000', '65000000', '65000001', '6500000001',
+            '000001000001', '00000100000001', '0000000100000001', '000001000000000165',
+            '00000165000001', '0000016500000001', '000001650000000001', '0000010000000165',
+            '000000016500000300000301', '00000001000000', '0000010000', '000002000001',
+        ):
+            with self.subTest(text=text):
+                self.same(bytes.fromhex(text))
+
+    def test_same_as_the_byte_loop_on_random_streams(self):
+        import random
+
+        rng = random.Random(20261224)
+        for _ in range(20_000):
+            # Mostly zeros and ones: start codes, almost-start codes and runs of zeros.
+            self.same(bytes(rng.choices((0, 1, 2, 0x65), weights=(6, 3, 1, 1), k=rng.randrange(40))))
+
+    def test_a_stream_cut_anywhere_gives_the_same_nals(self):
+        stream = bytes.fromhex('0000000167640028' '0000000168ee3c80' '000001650000030001ff00' '0000000141aa0000' '0000014199')
+        whole, rest = agent_mod.split_annexb(stream)
+        self.assertEqual(len(whole), 4)
+        for cut in range(len(stream) + 1):
+            with self.subTest(cut=cut):
+                first, left = agent_mod.split_annexb(stream[:cut])
+                second, left = agent_mod.split_annexb(left + stream[cut:])
+                self.assertEqual((first + second, left), (whole, rest))
+
+    def test_a_stream_without_a_start_code_is_kept_up_to_8_mib(self):
+        cap = 8 * 1024 * 1024
+        nals, rest = agent_mod.split_annexb(b'\x02' * (cap + 10) + b'\x03')
+        self.assertEqual((nals, len(rest), rest[-1]), ([], cap, 3))
+
+
 class TestIsISlice(unittest.TestCase):
     def test_idr_is_key(self):
         self.assertTrue(agent_mod.is_i_slice(bytes([5, 0x80])))
