@@ -1,15 +1,23 @@
 name: Hermes source compatibility
+# A branch is checked through its pull request, as in ci.yml.
 on:
   push:
+    branches: [master]
+    tags: ["**"]
   pull_request:
   workflow_dispatch:
   schedule:
     - cron: '17 9 * * 1'
 permissions:
   contents: read
+# A newer commit on a pull request stops the older run. Pushes never cancel.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
   source-contracts:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
